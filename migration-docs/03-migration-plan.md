@@ -120,7 +120,7 @@ miniapp/
 1. `canvas` 与 `container` 必须在 `onMounted` 后可见（有非零尺寸），否则 `resize(0,0)` 会创建 0×0 FBO
 2. `renderer.dpr` 必须在**首次** `resize()` 前赋值（`resize` 只在 `dpr<=0` 时写默认值，`methods-wallpaper.ts:271-276`）
 3. `blurDownsample` / `blurTapCap` 必须在**首次** `resize()` 前赋值（FBO 尺寸在 `resizeFBOs` 里确定）
-4. `setElements` 后必须立刻 `setInteractiveValue`（`setButtons` 把 `interactiveValue` 初始化为 0，`methods-elements.ts:175`）
+4. `setElements` 之后**不需要**额外调用 `setInteractiveValue`——`setButtons` 新建的 `ElementState` 里 `interactiveValue` 为 0（`methods-elements.ts:175`），但 `pressProgress` 是独立字段；只有 toggle / slider / tab 这类确实需要同步交互目标值的元素才调用 `setInteractiveValue`（P0 的按压按钮不需要）。
 5. 元素 `id` 必须**跨帧稳定**（`buttonStates` / `elFboCache` / `fgTextures` 都以 id 为键）
 6. 删除元素 = 从数组移除（渲染器会清 `buttonStates`/`fgTextures`/`elFboCache`），**不要**保留 id 复用给不同元素
 7. `unmount` 必须调用 `dispose()`（156 行，释放约 20 类 FBO/program/texture）
@@ -231,6 +231,11 @@ loadWallpaperFromSource(source: TexImageSource, w?, h?): void // 新增：同步
 ```
 
 **必须同时更新的 10 项状态**（`methods-wallpaper.ts:38-66`）：旧纹理释放 → `UNPACK_FLIP_Y_WEBGL=false` → `texImage2D`（6 参数重载，接受 Canvas/ImageBitmap/ImageData）→ POT/NPOT 过滤分支 → `wallpaperTexture` / `wallpaperSize` / `wallpaperReady` → `clearBackdropBlurCache()` → `wallpaperVersion++` → `markAllDirty()` → `requestRender()`。漏任一项的后果见 `06` §3.1。
+
+**调用职责（第三轮 S0 修订）**：
+- `loadWallpaperFromSource()` 内部负责全部状态更新**并调用 `requestRender()`**；调用方只调用一次，**不得再补调 `requestRender()`**
+- 上传前必须校验源的有效宽高，`width > 0 && height > 0` 才继续；否则抛错且不修改任何现有状态（不能先删旧纹理再发现源无效）
+- A / B / C 的通道关系见 `06` §1.1：A、B 走本注入接口；**C 不经本接口**，玻璃直接采样 renderer 自绘场景 FBO
 
 ### 5.5 如何逐步减少 DOM 采集依赖
 

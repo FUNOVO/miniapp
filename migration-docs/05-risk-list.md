@@ -98,9 +98,9 @@
 
 | 分类 | 说明 | 成本 | 定位 |
 |---|---|---|---|
-| A 图片 / Canvas 测试纹理 | 离屏 Canvas 或图片作纹理 | 极低 | P0 验证手段 |
-| B DOM 页面采集 | 截图后上传，可定时刷新 | 15–80 ms/次（待实测），有跨域/时效问题 | **可选过渡，非最终架构依赖** |
-| C WebGL 自绘场景 | `plain-rect`/`progressive-blur`/`text` 由 renderer 绘制，玻璃采样场景 FBO | 0 采集 | **最终目标** |
+| A 图片 / Canvas 测试纹理 | 离屏 Canvas 或图片经 `loadWallpaperFromSource()` 注入为 `wallpaperTexture` | 极低 | P0 验证手段（A1） |
+| B DOM 页面采集 | 截图位图**同样经 A 的注入通道**上传，可定时刷新 | 15–80 ms/次（待实测），有跨域/时效问题 | **可选过渡，非最终架构依赖** |
+| C WebGL 自绘场景 | `plain-rect`/`progressive-blur`/`text` 由 renderer 绘制进场景 FBO，玻璃直接采样 `curTex` | 0 采集、**不经过外部纹理上传** | **最终目标**（P0 的 A2 即验证其核心采样路径） |
 
 **影响**：若把"滚动时玻璃实时折射下方 DOM 列表"当作验收条件，用 B 会掉到 5–10 fps 且背景与滚动不同步；必须走 C（或 C 为主、B 兜底）。
 

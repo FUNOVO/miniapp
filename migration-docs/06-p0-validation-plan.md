@@ -16,24 +16,33 @@
 | 许可 | "整入即需 AGPL 开源整个前端" | 改为"需按实际整合方式/分发方式/网络服务方式做许可评估"；风险提醒保留 | 见 `05` R-01 |
 | P0 范围 | 只有一句"环境与链路验证" | 独立成文档，明确最小调用链、最小配置、页面结构、验收方法与门禁 | 本文 §2–§10 |
 
+> **第三轮 S0 修订（2026-12-14）**：
+> ① 明确 `loadWallpaperFromSource()` 负责全部状态更新并调用 `requestRender()`，**调用方不得重复调用**；上传前必须校验源宽高 > 0（§3.3、§2.1 ⑤）。
+> ② 重新界定 A/B/C：A 与 B 走**外部纹理注入通道**，**C 不经过该通道**、直接采样 renderer 自绘场景 FBO；P0 的 A1 用 A，A2 验证 C 的核心采样路径（§1.1、§1.2）。
+> ③ 删除两条脆弱判断（`renderGlassElementPass.toString()` 含 `uRefractionAmount`、原型方法数 `>= 80`），改为：关键方法存在 + DevTools 断点调用栈进入原版文件 + 原版 Program 链接成功 + 实际折射效果（§9.1）。
+> ④ `readPixels` 降级为可选辅助，并补全 framebuffer 绑定、读取时机、CSS/设备像素换算、WebGL 左下原点与 `fboH - 1 - cy`（§9.2、U-5）。
+> ⑤ 同步修正 `03` §3.1 第 4 条：`setElements()` 后不需要调用 `setInteractiveValue()`，仅 toggle/tab 等需要。
+
 ---
 
 ## 1. 修正后的技术目标
 
 ### 1.1 三种纹理来源（必须区分）
 
-| 分类 | 含义 | 可行性 | 与源码的对应 |
+| 分类 | 纹理从哪来 | 是否依赖外部纹理上传 | 与源码的对应 |
 |---|---|---|---|
-| **A. 图片 / Canvas 测试纹理折射** | 把一张图片或离屏 Canvas 作为 `wallpaperTexture`，玻璃折射它 | ✅ 完全可行，已有实现路径 | `loadWallpaper()`（`methods-wallpaper.ts:29`）；玻璃独立采样走 `uWallpaperSampler`（`methods-render-glass-element-pass.ts:81-85`） |
-| **B. DOM 页面内容采集后更新纹理** | 用第三方库把 DOM 截图，再作为纹理更新 | ⚠️ 可行但有代价：单次 15–80 ms（待实测）、不随滚动实时、跨域资源会污染 canvas | 需新增纹理注入入口（`loadWallpaper` 只接受 URL） |
-| **C. WebGL 自绘页面场景直接供玻璃采样** | 页面视觉由 renderer 的 `plain-rect` / `progressive-blur` / `text` / 渐变纹理绘制，玻璃直接采样场景 FBO | ✅ 架构上最干净，零截图成本 | 场景路径：`uBackdrop = curTex`（`methods-render-glass-element-pass.ts:65`）；非玻璃元素绘制见 `methods-render-nonglass*.ts` |
+| **A. 图片 / Canvas 测试纹理** | 外部图片或离屏 Canvas，通过 `loadWallpaperFromSource()` 注入为 `wallpaperTexture` | **是**（走 `loadWallpaperFromSource`） | 独立采样走 `uWallpaperSampler` + `coverUv`（`methods-render-glass-element-pass.ts:81-85`、`element-utils.ts:184-207`） |
+| **B. DOM 页面内容采集** | 第三方库把 DOM 截成位图，**同样作为外部纹理**经 A 的通道注入 | **是**（复用 A 的注入入口） | 仅是把源从 Canvas 换成截图位图；有延迟与跨域代价（单次 15–80 ms，待实测） |
+| **C. Renderer 自绘场景** | `plain-rect` / `progressive-blur` / `text` / 渐变由 renderer 自己绘制进场景 FBO（`curTex`），玻璃直接采样 | **否**（不经过 `loadWallpaperFromSource`，不依赖任何外部截图） | 场景采样走 `uBackdrop = curTex` + `sceneUv`（`methods-render-glass-element-pass.ts:65`、`element-utils.ts:127-129`）；非玻璃元素绘制见 `methods-render-nonglass*.ts` |
 
 ### 1.2 路线结论
 
-- **最终目标是 C**：页面视觉逐步由 renderer 绘制，玻璃采样自己画的场景。
-- **B 只是可选过渡**，用于验证"玻璃确实在采样我给的像素"；**不得成为最终架构的必要依赖**。
-- **A 是 P0 的唯一手段**：P0 不需要 DOM 采集，用离屏 Canvas 生成图案即可。
-- 三者共用同一个纹理上传通道，因此 **P0 的纹理注入实现必须能同时服务 A/B/C**（C 阶段注入的是 renderer 自己渲染出的纹理，而不是外部截图）。
+- **最终目标是 C**：页面视觉逐步由 renderer 绘制，玻璃采样 renderer 自己画的场景 FBO，**不依赖外部截图纹理上传**。
+- **B 只是可选过渡**，且必须通过 A 的注入通道实现；**不得成为最终架构的必要依赖**。
+- **A 与 C 走的是两条不同的采样路径，不是同一个上传通道**：
+  - A 改变的是 `wallpaperTexture`，玻璃在 `uSampleWallpaper=1` 时采样它；
+  - C 不触碰 `wallpaperTexture`，玻璃在 `uSampleWallpaper=0` 时采样 `curTex`（场景 FBO）；壁纸只是场景的第一层底图。
+- **P0 的分工**：A1 验证 A（注入的 Canvas 纹理参与折射）；**A2 验证 C 的核心采样路径**（玻璃采样 renderer 自绘场景 FBO，不依赖 DOM 截图，也不依赖外部 Canvas 作为"场景内容"）。
 
 ### 1.3 能力边界（修正后的准确表述）
 
@@ -68,8 +77,10 @@
 
 ⑤ await renderer.loadWallpaper(src)          methods-wallpaper.ts:29
    ／ renderer.loadWallpaperFromSource(canvas)  ← 本方案新增（§3）
-      └─ 上传纹理 + wallpaperTexture/Size/Ready + clearBackdropBlurCache
-         + wallpaperVersion++ + markAllDirty + requestRender
+      ├─ 校验源宽高 > 0（否则抛错，不动旧状态）
+      └─ 上传纹理 + wallpaperTexture/Size/Ready + 释放旧纹理
+         + clearBackdropBlurCache + wallpaperVersion++ + markAllDirty + requestRender
+         ⚠️ 内部已含 requestRender，调用方不得再补调
 
 ⑥ renderer.setElements([最小配置])           methods-elements.ts:76 → :81
       ├─ 建 ElementState（interactiveValue=0）  :170-190
@@ -184,7 +195,9 @@ loadWallpaperFromSource(source: TexImageSource, w?, h?): void   // 新增；同�
 ```
 
 - 尺寸：优先用显式 `w/h`，否则 `source.width/height`，再否则 `naturalWidth/Height`
-- 返回 `void`（无异步加载），调用方随后自行 `requestRender`（内部已调用）
+- **入参校验**：上传之前必须校验有效宽高，`width > 0 && height > 0` 才继续；否则抛 `Error`（不触碰任何现有状态，避免把旧纹理删掉后留下空窗）
+- 返回 `void`（无异步加载）
+- **调用职责（第三轮 S0 明确）**：`loadWallpaperFromSource()` 内部完整负责以下全部动作——上传纹理、释放旧纹理、更新 `wallpaperTexture`/`wallpaperSize`/`wallpaperReady`、`clearBackdropBlurCache()`、`wallpaperVersion++`、`markAllDirty()`、`requestRender()`。**调用方只调用它一次，不得再重复调用 `requestRender()`**。
 - 不放宽 `wallpaperReady`/`wallpaperSize`/`wallpaperVersion` 的任何一步
 
 ### 3.4 动画背景的更新策略
@@ -193,7 +206,7 @@ P0 要验证"背景变化 → 玻璃内容随之变化"，因此需要重复上�
 
 | 策略 | 调用 | 成本 | 适用 |
 |---|---|---|---|
-| **全量刷新**（P0 采用） | 每次调用 `loadWallpaperFromSource(canvas)` | 1 次 texImage2D + 清空模糊缓存 + `markAllDirty` | 2–5 Hz 更新足够观察；512² 上传约 1–3 ms（待实测） |
+| **全量刷新**（P0 采用） | 每次调用 `loadWallpaperFromSource(canvas)`（内部已 requestRender，调用方**不再**补调） | 1 次 texImage2D + 清空模糊缓存 + `markAllDirty` + 1 次 requestRender | 2–5 Hz 更新足够观察；512² 上传约 1–3 ms（待实测） |
 | 仅像素刷新 | 新增 `updateWallpaperPixels(source)`：只做 texImage2D + `requestRender` | 更低 | 需同时把 `useBlurCache=false`，否则模糊缓存返回旧内容；且独立元素 PEF 缓存需要 `wallpaperVersion++` 才失效 |
 | 持续 60 Hz | 同全量 | 每帧清空 64 项缓存 + 全元素重光栅 | 不建议，P0 无此需求 |
 
@@ -398,26 +411,45 @@ pointerup / cancel / leave → renderer.setPressed('p0-glass', false)
 |---|---|---|---|
 | **1** | 不是 CSS `backdrop-filter` | ① 页面里除 `vendor` 与 lab 组件外**没有新增任何 CSS 模糊**；② DevTools → Elements 选中 canvas → Computed 里 `backdrop-filter: none`；③ 关掉所有页面 CSS（`document.styleSheets` 全 disable）后玻璃仍在 | 三条同时成立 |
 | **2** | 不是普通半透明矩形 | ① 网格背景在玻璃边缘出现**弯折**（非直线通过）；② 截图放大 4× 后，玻璃内侧的网格线与外侧连线错位 ≥ 2px | 位移可测且随 `refractionAmount` 变化 |
-| **3** | 不是自制简化 shader | ① Sources 面板在 `vendor/renderer/methods-render.ts` 的 `render()` 下断点，暂停时调用栈出现 `LiquidGlassRenderer.render` → `renderGlassElement` → `renderGlassElementPass`；② 运行时 `renderer.renderGlassElementPass.toString()` 含 `uRefractionAmount`；③ 打包产物 grep 到 `precision highp float` 与 `uChromaticAberration` | 调用栈命中原版文件 |
-| **4** | 确实调用原版 Renderer | 控制台断言：`renderer instanceof LiquidGlassRenderer`、`!!renderer.elementProgram`、`Object.getOwnPropertyNames(Object.getPrototypeOf(renderer)).length >= 80`、`gl.getParameter(gl.VERSION)` 以 `WebGL 1.0` 开头 | 全部为真 |
-| **5** | 背景纹理参与折射采样 | ① 把图案中的红色方块移到玻璃正下方，玻璃内出现红色；② `gl.readPixels` 取玻璃中心 5×5 均值，与"同坐标在玻璃外"的颜色比对，差值 > 阈值；③ 改 `refractionAmount` 后差值随之变化 | ②③ 同时成立 |
+| **3** | 不是自制简化 shader | ① Sources 断点在 `vendor/renderer/methods-render.ts` 的 `render()`，操作 lab 页触发渲染，暂停时调用栈出现 `LiquidGlassRenderer.render` → `renderGlassElement` → `renderGlassElementPass`；② 在 `vendor/renderer/methods-render-glass-element-pass.ts` 中给 `uRefractionAmount` 的赋值行下断点，命中；③ 原版 19 个 `WebGLProgram` 创建且链接成功（`renderer.elementProgram` 等为 `WebGLProgram`，`gl.getProgramParameter(p, gl.LINK_STATUS) === true`） | ① ② ③ 同时成立，且画面有折射 |
+| **4** | 确实调用原版 Renderer | ① `renderer instanceof LiquidGlassRenderer`（与页面 import 的是同一模块实例）；② 关键方法存在且 `typeof === 'function'`：`render`、`renderGlassElement`、`renderGlassElementPass`、`renderGlassElementPerFbo`、`setElements`、`setPressed`、`resize`、`dispose`、`loadWallpaperFromSource`；③ `renderer.gl instanceof WebGLRenderingContext` 且 `gl.getParameter(gl.VERSION)` 以 `WebGL 1.0` 开头；④ DevTools 断点调用栈进入 `vendor/renderer/*.ts` | 四项全真 |
+| **5** | 背景纹理参与折射采样 | ① **画面**：把图案中的红色方块移到玻璃正下方，玻璃内出现红色（移开后消失）；② **画面**：改 `refractionAmount`（如 -24 → -12），玻璃内网格线的位移量明显变化；③ （可选、非必须）`readPixels` 数值比对——只有在满足 §9.2 全部前提时才有意义，读不到不算失败 | ① ② 成立（主证据） |
 | **6** | 背景图案变化时玻璃对应变化 | 图案动画开启（2 Hz），录屏 5 s；暂停动画后画面静止（`needsRedraw=false`） | 变化同步、无延迟 |
 | **7** | 鼠标和触摸按压有交互 | ① 鼠标按下：`renderer.buttonStates.get('p0-glass').pressProgress` 从 0 升至 >0.9；② 触摸（DevTools 设备模式或真机）同样；③ 松手后回落至 0 | 两种输入均触发 |
 | **8** | 销毁后无动画循环 / 资源泄漏 | ① `renderer.rafId === null && renderer.animRafId === null`；② 在 `new` 之前给 `WebGLRenderingContext.prototype` 的 `createTexture/deleteTexture/createFramebuffer/deleteFramebuffer/createProgram/deleteProgram/createBuffer/deleteBuffer` 打计数钩子，`dispose()` 后 `create - delete == 0`（texture/framebuffer/program）且 `buffer` 也归零；③ Performance 面板空闲 5 s 无脚本活动；④ 路由来回 10 次，`document.querySelectorAll('canvas').length` 回到基线 | 四项同时成立 |
 
-### 9.2 判定"玻璃确实在采样"的数值化方法
+### 9.2 可选的数值化辅助证据（readPixels，仅作辅助）
+
+**前提修正（S0）**：`readPixels` 读取的是**当前绑定的 framebuffer** 的像素，**不等于**最终屏幕画面；默认帧缓冲在 `preserveDrawingBuffer:false` 下会在 rAF 回调返回后被清空（`renderer/index.ts` 创建上下文时即 `preserveDrawingBuffer:false`）。因此不能假定"调一下 readPixels 就能拿到屏幕颜色"。若要做数值读取，必须同时满足以下条件：
+
+| 条件 | 说明 |
+|---|---|
+| **绑定** | `render()` 结束时会执行 `bindFBO(null)` + `drawCopy(curTex)`（`methods-render.ts` 尾部），所以调用方默认拿到的是默认帧缓冲；要读场景像素必须显式 `gl.bindFramebuffer(gl.FRAMEBUFFER, fb)` 指定 FBO，读完再 `bindFramebuffer(gl.FRAMEBUFFER, null)` |
+| **读哪个 FBO** | 有玻璃元素时 `curFbo` 会在 `fboA`/`fboB` 之间 ping-pong 交换（`methods-render-glass-pingpong.ts:126-137`），最终场景落在哪一个取决于玻璃元素个数；不能在外部静态假设"就是 fboA" |
+| **时机** | 只能在 `render()` 完成之后、同一帧 rAF 回调返回前读取；`requestRender()` 的 rAF 回调（`methods-animation.ts:365-372`）只调用 `render()`，没有对外暴露"渲染后钩子"，因此要么在 `render()` 内部临时插桩，要么直接读 FBO 纹理（读 FBO 不受 `preserveDrawingBuffer` 影响） |
+| **分辨率换算** | 元素 `rect` 是 CSS px，FBO 尺寸是设备 px（`canvas.width = round(cssW*dpr)`）；`cx = round((rect.x + rect.w/2) * dpr)`，`cy = round((rect.y + rect.h/2) * dpr)` |
+| **Y 轴** | framebuffer 原点在**左下**，元素 rect 原点在**左上**；全屏 FBO 高度为 `renderer.fboH`（= `canvas.height`，未 resize 前为 0）。设备坐标 y 应为 `renderer.fboH - 1 - cy`，不是 `fboH - cy` |
+| **通道** | 场景 FBO 的玻璃输出是**预乘 alpha**（`element.ts:577-585`），非玻璃元素是普通 SrcOver 混合；读出的 RGB 只适合做定性比较 |
+
+示意（仅供辅助，不是验收必须）：
 
 ```js
-// 玻璃中心的屏幕坐标（CSS px → 设备 px）
-const cx = Math.round((el.rect.x + el.rect.w / 2) * renderer.dpr)
-const cy = Math.round((el.rect.y + el.rect.h / 2) * renderer.dpr)
-// 只能在 render() 之后、rAF 回调返回前读；否则 preserveDrawingBuffer=false 已清空
+const gl = renderer.gl
+const dpr = renderer.dpr
+const el = renderer.buttonConfigs.find(e => e.id === 'p0-glass')
+const cx = Math.round((el.rect.x + el.rect.w / 2) * dpr)
+const cy = Math.round((el.rect.y + el.rect.h / 2) * dpr)
+
+// 注意：需先确认最终场景在哪一个 FBO（fboA 或 fboB）——外部无法静态假定
+const fb = renderer.fboA
+const fbH = renderer.fboH
+gl.bindFramebuffer(gl.FRAMEBUFFER, fb)
 const px = new Uint8Array(4)
-renderer.gl.readPixels(cx, renderer.fboH - cy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px)
+gl.readPixels(cx, fbH - 1 - cy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px)
+gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 ```
 
-- 必须在 `requestRender` 后、下一帧前读（上游注释：`preserveDrawingBuffer:false` 会在 rAF 回调返回后清空，`methods-render.ts` 的 `_debugFlushPendingEdgeScan` 就是这个时机）
-- 更简单的替代：把图案红色方块放到玻璃下方 → 截图对比"方块在玻璃内是否发生位移/色散"（肉眼即可判定）
+**结论**：数值读取只作为辅助证据，**主要验收一律采用实际画面、截图与 DevTools 调用栈**；不读像素不影响验收通过。
 
 ### 9.3 必须留下的验收产物
 
@@ -452,7 +484,7 @@ renderer.gl.readPixels(cx, renderer.fboH - cy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, 
 | U-2 | Vite 7 对 vendor `.ts` 的转译细节（`declare module` 增强是否产生警告） | S1 可行性 | S1 |
 | U-3 | 512² canvas 的 `texImage2D` 单次耗时 | 决定动画背景可用频率 | S4 |
 | U-4 | `coverUv` 在 stage 非 1:1 时的裁切幅度是否符合预期 | 图案构图 | S4 |
-| U-5 | `readPixels` 在 P0 时机是否稳定（`preserveDrawingBuffer:false`） | 数值化验收 | S5 |
+| U-5 | `readPixels` 仅作辅助：需固定绑定的 FBO、读取时机与 Y 翻转（`fboH - 1 - cy`），且最终场景落在 fboA/fboB 不确定 | 不影响验收（主证据为画面/截图/调用栈） | S5 |
 | U-6 | iOS Safari 上 `highp` + 15 sampler 的实际链接结果 | P0 真机结论 | S6 |
 | U-7 | `loadWallpaperFromSource` patch 的精确 diff（需 S2 落地后才能定稿） | VENDOR.md 内容 | S2 |
 | U-8 | 上游 `worklog.md` 是否记录了与纹理注入相关的已知坑 | 可能省一次踩坑 | S1 前通读 |
