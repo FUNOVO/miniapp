@@ -1,0 +1,117 @@
+S2 前置渲染正确性修复（R-21 + R-31，第十四轮 / S1-E） · 验证记录
+环境：IDE 内置 Chromium（ANGLE / NVIDIA RTX 3050 Laptop GPU, D3D11），WebGL 1.0，DPR=1，
+      dev server http://127.0.0.1:5173
+测量方式：
+  - 场景 FBO 像素：绑定 renderer.fboA 后 readPixels（Y 翻转），颜色归类 red/blue/green/magenta/white
+  - 缓存命中/失效：Proxy 包装 renderer.backdropBlurCache 统计 .get 次数（lookups），
+    包装 renderer.blurTexture 统计真正重算模糊的次数（misses），hits = lookups - misses
+  - GL 资源计数：Page.addScriptToEvaluateOnNewDocument 注入 create/delete 计数器（测试后已移除）
+  - 版本：renderer.sceneContentVersion（本轮新增字段）
+
+======================================================================
+一、R-31（plain-rect 在 solid 背景路径下只画首帧）
+======================================================================
+0. 修复前证据（第十三轮记录 + 本轮复现）
+   backgroundColor=[1,1,1] + 单个 plain-rect：第 1 帧像素=色块色，第 2/3 帧=背景色；
+   markAllDirty() 后仍复现；wallpaper 路径则逐帧正常。
+   定位实验（失败帧 draw 前采样 GL 状态）：
+     units[0]=fboATex（上一帧 drawCopy(curTex) 留下的场景纹理），
+     当前绑定 FBO = fboA（其颜色附件正是 fboATex）→ 帧缓冲/纹理反馈回路，
+     plain-rect 程序的 uContinuousSdf sampler 默认在单元 0 → 该 draw 被 WebGL 丢弃。
+     对照实验：每帧绘制前解绑全部纹理单元 → 连续三帧均正常（蓝/蓝/蓝）。
+   修复：methods-render-background.ts 的 backgroundColor 分支在 drawSolidFill 前解绑纹理单元 0。
+
+1. 修复后验收（backgroundColor 路径，DPR=1）
+   A 单个 plain-rect 连续三帧：red / red / red                     （修复前 blue→white→white）
+   B 多个 plain-rect（红/蓝/绿）两帧：red,blue,green / red,blue,green（顺序与叠加正确）
+   C 修改 plain-rect 颜色：before=red → after=green → after2=green（后续帧正确更新）
+   D 修改位置/尺寸：改前 at250=red, at100=white；改后 at250=white, at80=red
+   E wallpaper 路径：red / red / red（原有行为未受影响）
+   F 两个玻璃采样 plain-rect：g0=red, g1=blue，keys=[scene_gF0_8_k, scene_gF1_8_k]
+   G scroll:true 表面随滚动移动：scrollY=0 时 at280=red/at180=white；
+     scrollY=100 后 at280=white/at180=red（位置正确）
+   H 连续 resize（400×300 → 300×200 → 400×300）：red / red / red
+   I clearBackdropBlurCache 前后：red / red / red
+
+======================================================================
+二、R-21（场景内容变化后旧 blur cache 仍被命中）
+======================================================================
+机制：renderer 新增 sceneContentVersion；非玻璃表面元素（plain-rect/progressive-blur/text）
+      增删改、背景色变更、壁纸变更时自增；scene 缓存条目记录生成时的版本，
+      版本不匹配即视为 miss（不删除缓存、不禁用缓存、不改 key 格式）。
+      玻璃元素变化不参与版本计算（指示器/按压动画不清缓存）。
+
+验收（真实 Renderer，wallpaper 路径，blurCacheMissesPerFrame=4；两玻璃与三玻璃各测，
+      并交换遍历顺序复测，结果完全一致）
+  A 预热：2 玻璃 lookups=8 misses=2 hits=6，keys=[scene_g0_8_k, scene_g1_8_k]，
+          像素 red/blue；3 玻璃 lookups=12 misses=3 hits=9，像素 red/blue/green；version=2
+  I 静止且内容未变化：2 玻璃 lookups=4 misses=0 hits=4；3 玻璃 lookups=6 misses=0 hits=6
+    （静止场景缓存命中能力未受影响）
+  B 不滚动仅改一个 scene 色块：lookups=6 misses=2 hits=4，像素 red/magenta（新内容立即可见），
+    version 2→3
+  C 滚动帧内改 scene 内容：lookups=0（滚动帧不查缓存），misses=2（每块玻璃各自重算），
+    像素 red/green（新内容可见），version 3→4
+  D 滚动停止后：lookups=6 misses=2 hits=4，像素仍为 red/green（不再命中旧缓存，内容保持新值）
+  E 两块 / 三块玻璃同时存在：见上（2 玻璃与 3 玻璃结果一致）
+  F 交换玻璃遍历顺序：lookups/misses/hits/像素与正序完全一致
+  H 仅玻璃元素变化（rect 位移 3px）：lookups=6 misses=0 hits=6，version 不变(4)
+    → 非 Scene 层元素变化不会无意义地清理/失效 Scene 缓存
+  G 两个 Scene owner 同时更新（注册表路径，App 注入服务）：
+     register ownA/ownB 后：registrySetElementsCalls=1，registryCacheInvalidations=1，version=1
+     同 tick 更新两个 owner：registrySetElementsCalls=2（合并为一次提交），
+        registryCacheInvalidations=2，version=2（一次自增），appliedElementIds=[reg:a, reg:b]
+  其它审计路径：
+     unregister（移除表面元素）：version 2→3 自增，setEl +1，cacheInvalidations +1
+     wallpaper 变化：version 2→3 自增，旧 scene 条目失效并按新场景重算
+     backgroundColor 变化：version 3→4 自增
+
+======================================================================
+三、R-26 回归（不得被本轮改动破坏）
+======================================================================
+- 2 玻璃 / 3 玻璃、顺序正序与交换：滚动帧 lookups=0（完全不查询 scene 缓存），
+  像素为新场景内容（red/green[/green]）→ R-26 修复保持有效
+- 静止帧：lookups=4(2 玻璃)/6(3 玻璃)，misses=0，全部命中 → 静止缓存命中能力保持
+- 交换遍历顺序：结果与正序一致（不再出现“第二个玻璃命中旧缓存”）
+- useBlurCache 全程为 true（未关闭），blurCacheMissesPerFrame 仍为 1（默认）未被改动
+
+======================================================================
+四、性能与资源
+======================================================================
+1. 逐帧 hit/miss（3 玻璃，默认 blurCacheMissesPerFrame=1 的限流行为）
+   预热后像素 red/blue/green；改色后第 1 帧 lookups=3、实际重算 1 次（限流 1/帧），
+   其余玻璃当帧退化为不模糊采样（像素仍正确：red/magenta/green），第 2 帧补齐并稳定
+2. clearBackdropBlurCache 调用次数
+   注册表路径：scene 层变化时 Host 仍调用一次全局清理（registryCacheInvalidations=1/次提交）；
+   renderer 路径：本轮修复不主动清缓存，仅通过版本失配使旧条目失效
+3. 资源计数（应用卸载前后）
+   texture 66/66、framebuffer 39/39、program 39/39、buffer 2/2（净差 0），loseContext 0→1；
+   canvases 归零；监听 add/remove 全部成对（7/7）
+4. 空闲 rAF：无交互静止 1s×2 窗口均为 0；Stage needsRedraw=false、rafId/animRafId=null；
+   旧底栏同样为空闲。路由切换后 900ms 内观测到 11 次 rAF（底栏指示器弹簧收敛尾巴），收敛后归零，非泄漏
+5. 相比第十三轮的变化：仅新增“版本失配即 miss”的判定与一次纹理单元解绑；
+   静止帧 hit/miss 计数与第十三轮完全一致；滚动帧仍为 0 查表 + 每块玻璃各自重算（与第十三轮一致）
+
+======================================================================
+五、应用回归
+======================================================================
+- /home：Stage ready，rendererCreated=1，registrySetElementsCalls=0，sceneContentVersion=0
+- 点击底栏“选座”→ #/book：page=book，旧底栏 glass canvas 正常，tabFraction={fraction:1,target:1}
+- 控制台无 error / 未捕获异常
+
+======================================================================
+六、构建
+======================================================================
+npm run build：成功；136 modules transformed
+  dist/assets/index-*.js 482.69 kB（gzip 147.85 kB）、index-*.css 30.11 kB（gzip 6.46 kB）
+  唯一警告：vendor/renderer/index.ts "use client" directive ignored（既有）
+
+======================================================================
+七、残留与未验证
+======================================================================
+- 运行期非配置驱动的表面重绘（如将来带 enterProgress 动画的表面）不改变配置签名，
+  版本机制无法发现，仍需上层显式失效缓存。
+- 玻璃元素自身的动画不参与版本计算（刻意保留决策 4：指示器移动不清缓存）；
+  若未来出现“玻璃互相折射且玻璃本身是场景内容”的场景，需重新评估。
+- iOS Safari / 真机 GPU / 多玻璃同屏滚动成本未实测（滚动帧每块场景玻璃各自重算模糊，
+  与第十三轮相同，S2/S3 需结合真实场景规模评估）。
+- 本轮未开始 S2：未迁移首页背景、图书卡片、个人面板、TabBar，未删除旧底栏 Canvas。

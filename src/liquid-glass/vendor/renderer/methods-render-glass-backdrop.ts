@@ -438,7 +438,16 @@ export function resolveBackdropTex(
     let blurred: WebGLTexture
     let cacheHit = false
     if (sceneCacheKey) {
-      const entry = this.backdropBlurCache.get(sceneCacheKey)
+      const cached = this.backdropBlurCache.get(sceneCacheKey)
+      // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene cache entry is
+      // only reusable while the scene CONTENT is unchanged. Entries record the
+      // sceneContentVersion they were built from; if a surface element or the
+      // background changed since, the entry is stale and is treated as a MISS
+      // (the fresh blur overwrites the same key). Without this, glass kept
+      // sampling the pre-change scene — including after a scroll stopped
+      // (the scroll only bypassed the cache, it did not invalidate it).
+      const entry =
+        cached && cached.sceneVersion === this.sceneContentVersion ? cached : undefined
       if (entry) {
         blurred = entry.tex
         cacheHit = true
@@ -539,6 +548,9 @@ export function resolveBackdropTex(
           w: blurW,
           h: blurH,
           blurType: this.lastBlurStats?.type ?? 'gauss',
+          // [LOCAL PATCH R21] Remember which scene content this entry was
+          // built from, so a later scene change invalidates it.
+          sceneVersion: this.sceneContentVersion,
         })
         this.evictBackdropBlurCacheIfNeeded()
         blurred = cacheFbo.tex

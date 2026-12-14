@@ -1,6 +1,29 @@
 --- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/index.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/index.ts	2026-12-14 20:30:32.518454500 +0800
-@@ -527,8 +527,17 @@
++++ server/miniapp/src/liquid-glass/vendor/renderer/index.ts	2026-12-14 20:40:53.550111500 +0800
+@@ -498,7 +498,22 @@
+     w: number
+     h: number
+     blurType: 'gauss' | 'kawase'
++    /** [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Scene content version
++     *  this entry was built from. Scene (non-independent) blur entries are
++     *  only reusable while the scene content is unchanged; a mismatch means
++     *  the entry is stale and is treated as a miss. Independent (wallpaper)
++     *  entries do not use it (the wallpaper is replaced, not edited). */
++    sceneVersion?: number
+   }>()
++  /** [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Version of the scene
++   *  CONTENT (the non-glass surfaces drawn into the scene FBO plus the
++   *  background). Bumped whenever a surface element is added / removed /
++   *  changed, or when the background (color / wallpaper) changes. Scene blur
++   *  cache entries remember the version they were built from, so a stale
++   *  backdrop can never be reused (R-21). Glass elements ('button' /
++   *  'glass-shape') do NOT bump it — a moving indicator must not invalidate
++   *  the scene blur cache. */
++  sceneContentVersion = 0
+   /** Pool of freed cache FBOs ({fb, tex, w, h}). On cache miss we acquire
+    *  from here (reusing a size-matched tex+fb, avoiding gl.createTexture /
+    *  gl.createFramebuffer + texImage2D allocation cost); on LRU eviction we
+@@ -527,8 +542,17 @@
    /** Max cache-miss blurs allowed per frame. 1 = strictest (smoothest but
     *  slowest cache fill); higher = faster fill but bigger spikes. */
    blurCacheMissesPerFrame = 1
@@ -40,7 +63,7 @@
          x: 0, y: 0, w: this.cssWidth, h: this.cssHeight,
          source: this.allDirty ? 'all_dirty' : 'scroll',
 --- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render-glass-backdrop.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-glass-backdrop.ts	2026-12-14 20:30:32.521913500 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-glass-backdrop.ts	2026-12-14 20:41:24.710410900 +0800
 @@ -416,8 +416,15 @@
      // with scroll. Instead of keying by scrollY (creates one entry per pixel),
      // we DON'T cache scene blur when scrolling. Only cache when scrollY
@@ -59,8 +82,139 @@
      // Cache key: CSS px radius (NOT × dpr) quantized to 0.1 — same convention
      // as the independent (wallpaper) path. dpr only affects the blur texture's
      // pixel resolution, not the visual blur strength, so the same CSS radius
+@@ -431,7 +438,16 @@
+     let blurred: WebGLTexture
+     let cacheHit = false
+     if (sceneCacheKey) {
+-      const entry = this.backdropBlurCache.get(sceneCacheKey)
++      const cached = this.backdropBlurCache.get(sceneCacheKey)
++      // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene cache entry is
++      // only reusable while the scene CONTENT is unchanged. Entries record the
++      // sceneContentVersion they were built from; if a surface element or the
++      // background changed since, the entry is stale and is treated as a MISS
++      // (the fresh blur overwrites the same key). Without this, glass kept
++      // sampling the pre-change scene — including after a scroll stopped
++      // (the scroll only bypassed the cache, it did not invalidate it).
++      const entry =
++        cached && cached.sceneVersion === this.sceneContentVersion ? cached : undefined
+       if (entry) {
+         blurred = entry.tex
+         cacheHit = true
+@@ -532,6 +548,9 @@
+           w: blurW,
+           h: blurH,
+           blurType: this.lastBlurStats?.type ?? 'gauss',
++          // [LOCAL PATCH R21] Remember which scene content this entry was
++          // built from, so a later scene change invalidates it.
++          sceneVersion: this.sceneContentVersion,
+         })
+         this.evictBackdropBlurCacheIfNeeded()
+         blurred = cacheFbo.tex
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render-background.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-background.ts	2026-12-14 20:41:06.107464900 +0800
+@@ -58,6 +58,19 @@
+     gl.disable(gl.BLEND)
+     if (this.backgroundColor) {
+       const [r, g, b] = this.backgroundColor
++      // [LOCAL PATCH R31 — see vendor/VENDOR.md §3.5] Avoid a WebGL
++      // framebuffer/texture feedback loop. The previous frame's final blit
++      // (drawCopy(curTex)) leaves the scene texture (fboATex) bound on
++      // texture unit 0, and fboA's colour attachment IS that texture.
++      // Any program with an active sampler on unit 0 (e.g. the plain-rect
++      // program's uContinuousSdf, which defaults to unit 0) would then hit
++      // a feedback loop, and WebGL silently DROPS such a draw — which made
++      // non-glass scene elements disappear after the first frame whenever a
++      // solid background colour was used. The wallpaper branch below already
++      // rebinds unit 0 (to the wallpaper texture), so the solid-fill branch
++      // must clear it too.
++      gl.activeTexture(gl.TEXTURE0)
++      gl.bindTexture(gl.TEXTURE_2D, null)
+       this.drawSolidFill(r, g, b, 1)
+     } else {
+       gl.useProgram(this.wallpaperProgram)
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-elements.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-elements.ts	2026-12-14 20:41:13.741331800 +0800
+@@ -61,6 +61,31 @@
+   ])
+ }
+
++/**
++ * [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Signature of a NON-GLASS
++ * scene surface element (plain-rect / progressive-blur / text). These elements
++ * are drawn INTO the scene FBO, so changing them changes the backdrop that
++ * scene-sampling glass elements blur. Glass elements ('button' /
++ * 'glass-shape') return '' — they must NOT invalidate the scene blur cache
++ * (a moving indicator must not clear the cache).
++ */
++function sceneSurfaceSignature(el: GlassElementConfig): string {
++  const rect = el.rect
++  const r = `${rect.x},${rect.y},${rect.w},${rect.h}`
++  if (el.kind === 'plain-rect') {
++    return `plain-rect|${r}|${(el.plainRect?.color ?? []).join(',')}`
++  }
++  if (el.kind === 'progressive-blur') {
++    const pb = el.progressiveBlur
++    return `progressive-blur|${r}|${pb?.blurRadius ?? 0}|${(pb?.tintColor ?? []).join(',')}|${pb?.tintIntensity ?? 0}`
++  }
++  if (el.kind === 'text') {
++    const t = el.text
++    return `text|${r}|${t?.content ?? ''}|${(t?.color ?? []).join(',')}|${t?.fontSizePx ?? 0}|${t?.fontWeight ?? 0}|${t?.align ?? ''}|${t?.wrap ? 1 : 0}|${t?.paddingPx ?? 0}|${t?.valign ?? ''}|${t?.halo ?? ''}`
++  }
++  return ''
++}
++
+ declare module './index' {
+   interface LiquidGlassRenderer {
+     setElements(configs: GlassElementConfig[]): void
+@@ -81,6 +106,32 @@
+   setButtons(this: LiquidGlassRenderer, configs: GlassElementConfig[]) {
+     const prevIds = new Set(this.buttonConfigs.map((b) => b.id))
+     const nextIds = new Set(configs.map((b) => b.id))
++    // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Bump the scene content
++    // version whenever a NON-GLASS surface element is added / removed /
++    // changed. Scene blur cache entries remember the version they were built
++    // from, so a stale backdrop can never be reused after the scene content
++    // changed (R-21). Glass-only changes do not bump it, so indicator /
++    // press animations keep the cache warm.
++    const prevSurface = new Map<string, string>()
++    for (const p of this.buttonConfigs) {
++      const sig = sceneSurfaceSignature(p)
++      if (sig) prevSurface.set(p.id, sig)
++    }
++    const nextSurface = new Map<string, string>()
++    for (const n of configs) {
++      const sig = sceneSurfaceSignature(n)
++      if (sig) nextSurface.set(n.id, sig)
++    }
++    let sceneContentChanged = prevSurface.size !== nextSurface.size
++    if (!sceneContentChanged) {
++      for (const [id, sig] of nextSurface) {
++        if (prevSurface.get(id) !== sig) {
++          sceneContentChanged = true
++          break
++        }
++      }
++    }
++    if (sceneContentChanged) this.sceneContentVersion++
+     // Mark new buttons as needing rasterization.
+     for (const id of nextIds) if (!prevIds.has(id)) this.fgDirtyIds.add(id)
+     // Mark buttons whose label/rect/color/icon changed as needing rasterization.
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-scroll.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-scroll.ts	2026-12-14 20:41:30.562863200 +0800
+@@ -103,6 +103,11 @@
+         this.backgroundColor[1] === color[1] &&
+         this.backgroundColor[2] === color[2]) return
+     this.backgroundColor = color
++    // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] The background IS scene
++    // content: changing it changes what scene-sampling glass blurs. Bump the
++    // scene content version so scene blur cache entries built for the old
++    // background are not reused.
++    this.sceneContentVersion++
+     // Background change flips independent backdrop on/off (independent only
+     // applies on wallpaper pages), so every glass element's sampling changes.
+     this.markAllDirty()
 --- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-wallpaper.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/methods-wallpaper.ts	2026-12-14 16:46:51.108048600 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-wallpaper.ts	2026-12-14 20:41:40.790567500 +0800
 @@ -4,6 +4,13 @@
  declare module './index' {
    interface LiquidGlassRenderer {
@@ -75,10 +229,10 @@
      loadSdfTexture(src: string): Promise<void>
      /** Upload precomputed RGBA SDF-texture pixels (e.g. from generateTextSdf)
       *  directly to the GPU, bypassing the Image load path. Used by the
-@@ -24,6 +31,53 @@
+@@ -24,6 +31,59 @@
    }
  }
- 
+
 +/** [LOCAL PATCH S2] Shared wallpaper upload: uploads `source` as the wallpaper
 + *  texture and updates ALL related renderer state (texture, size, ready flag,
 + *  blur cache, version, dirty flags) and requests a redraw. Both
@@ -120,6 +274,12 @@
 +  // valid flag; the version bump lets re-rendered entries stamp the new
 +  // version so they won't be falsely reused after a future reload.
 +  r.wallpaperVersion++
++  // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] The wallpaper IS scene
++  // content: a new wallpaper changes what scene-sampling glass blurs. Bump
++  // the scene content version so scene blur cache entries built for the old
++  // wallpaper are not reused (clearBackdropBlurCache above only covers the
++  // independent wallpaper_* entries).
++  r.sceneContentVersion++
 +  // Wallpaper now available → independent backdrop becomes active for all
 +  // eligible elements, changing their sampling source. Mark all dirty.
 +  r.markAllDirty()
@@ -129,7 +289,7 @@
  export const wallpaperMethods = {
    /** Load the wallpaper image as a texture. */
    async loadWallpaper(this: LiquidGlassRenderer, src: string) {
-@@ -34,38 +88,36 @@
+@@ -34,38 +94,36 @@
        img.onerror = () => reject(new Error('Failed to load wallpaper: ' + src))
        img.src = src
      })
@@ -195,7 +355,7 @@
 -    this.requestRender()
 +    uploadWallpaper(this, source, rw, rh)
    },
- 
+
    /** Load the SDF texture (clock_sdf) for LockScreen glass. */
 --- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-dispose.ts	2026-10-09 00:24:53.000000000 +0800
 +++ server/miniapp/src/liquid-glass/vendor/renderer/methods-dispose.ts	2026-12-14 16:59:27.247004400 +0800
@@ -224,7 +384,7 @@
 +    removeToggleGroup(groupId: string): boolean
    }
  }
- 
+
 @@ -281,4 +286,13 @@
    getToggleTarget(this: LiquidGlassRenderer, groupId: string): number {
      return this.toggleStates.get(groupId)?.targetFraction ?? 0

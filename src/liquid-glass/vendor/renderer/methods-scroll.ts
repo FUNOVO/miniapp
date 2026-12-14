@@ -103,6 +103,11 @@ export const scrollMethods = {
         this.backgroundColor[1] === color[1] &&
         this.backgroundColor[2] === color[2]) return
     this.backgroundColor = color
+    // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] The background IS scene
+    // content: changing it changes what scene-sampling glass blurs. Bump the
+    // scene content version so scene blur cache entries built for the old
+    // background are not reused.
+    this.sceneContentVersion++
     // Background change flips independent backdrop on/off (independent only
     // applies on wallpaper pages), so every glass element's sampling changes.
     this.markAllDirty()

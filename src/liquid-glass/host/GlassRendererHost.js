@@ -388,6 +388,7 @@ export class GlassRendererHost {
               )
             : {},
           useBlurCache: !!r.useBlurCache,
+          sceneContentVersion: r.sceneContentVersion ?? 0,
           scrollY: r.scrollY,
           contentHeight: r.contentHeight,
           lastRenderedScrollY: r.lastRenderedScrollY,

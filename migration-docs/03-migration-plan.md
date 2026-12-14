@@ -26,6 +26,8 @@
 >
 > **第十一～十三轮更新（2026-12-14）**：S1 全部完成并**正式关闭**——S1-A 全局 Host/Stage（`d288e82`）、S1-B 元素注册表（`855435b`）、S1-C 视口/滚动/服务/数据所有权（`567b078`）、S1-D R-26 缓存滚动判定修复。实现记录见 `11` / `12` / `13` / `14` 号文档与 `qa/s1-a…s1-d` 记录；vendor 补丁共 4 个（S2 纹理注入、S8 dummyTex、S1-B removeToggleGroup、S1-D 帧级滚动标志），全部登记于 `vendor/VENDOR.md`。
 > 下一阶段为 **S2**：把页面背景、卡片、面板等主要视觉表面逐步放入 Scene。S2 开始前需先定位 `05` R-31（`setBackgroundColor` 路径下非玻璃表面首帧后不再重绘）与 R-21（scene 缓存 key 无内容版本）。本页其余原始规划保留；S2/S3 本轮未开始。
+>
+> **第十四轮更新（2026-12-14）**：S2 前置渲染正确性修复完成（**S1-E**）：R-21（场景内容变化与缓存失效一致性）与 R-31（solid 背景路径 plain-rect 只画首帧）均已定位根因并修复，R-26 回归通过 → **S2 前置门禁通过**。实现记录见 `15-s2-preflight-render-correctness.md` 与 `qa/s1-e-preflight-render-correctness.txt`；vendor 新增两个最小补丁（`VENDOR-PATCH-S1E-R31.diff` / `VENDOR-PATCH-S1E-R21.diff`，登记于 `vendor/VENDOR.md` §3.5/§3.6）。**S2 页面视觉迁移本轮未开始**，下一轮授权后进行。
 
 ---
 

@@ -72,6 +72,12 @@ function uploadWallpaper(
   // valid flag; the version bump lets re-rendered entries stamp the new
   // version so they won't be falsely reused after a future reload.
   r.wallpaperVersion++
+  // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] The wallpaper IS scene
+  // content: a new wallpaper changes what scene-sampling glass blurs. Bump
+  // the scene content version so scene blur cache entries built for the old
+  // wallpaper are not reused (clearBackdropBlurCache above only covers the
+  // independent wallpaper_* entries).
+  r.sceneContentVersion++
   // Wallpaper now available → independent backdrop becomes active for all
   // eligible elements, changing their sampling source. Mark all dirty.
   r.markAllDirty()

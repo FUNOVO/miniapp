@@ -1,0 +1,24 @@
+diff --git a/src/liquid-glass/vendor/renderer/methods-render-background.ts b/src/liquid-glass/vendor/renderer/methods-render-background.ts
+index 1d60496..e43bdef 100644
+--- a/src/liquid-glass/vendor/renderer/methods-render-background.ts
++++ b/src/liquid-glass/vendor/renderer/methods-render-background.ts
+@@ -58,6 +58,19 @@ export const backgroundMethods = {
+     gl.disable(gl.BLEND)
+     if (this.backgroundColor) {
+       const [r, g, b] = this.backgroundColor
++      // [LOCAL PATCH R31 — see vendor/VENDOR.md §3.5] Avoid a WebGL
++      // framebuffer/texture feedback loop. The previous frame's final blit
++      // (drawCopy(curTex)) leaves the scene texture (fboATex) bound on
++      // texture unit 0, and fboA's colour attachment IS that texture.
++      // Any program with an active sampler on unit 0 (e.g. the plain-rect
++      // program's uContinuousSdf, which defaults to unit 0) would then hit
++      // a feedback loop, and WebGL silently DROPS such a draw — which made
++      // non-glass scene elements disappear after the first frame whenever a
++      // solid background colour was used. The wallpaper branch below already
++      // rebinds unit 0 (to the wallpaper texture), so the solid-fill branch
++      // must clear it too.
++      gl.activeTexture(gl.TEXTURE0)
++      gl.bindTexture(gl.TEXTURE_2D, null)
+       this.drawSolidFill(r, g, b, 1)
+     } else {
+       gl.useProgram(this.wallpaperProgram)

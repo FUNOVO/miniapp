@@ -40,6 +40,8 @@
 | S8 | `renderer/methods-dispose.ts` | 见 §3.2（释放 `dummyTex`，修复上游 dispose 漏删 1 张纹理） | `renderer/index.ts:1038` 创建、`methods-dispose.ts:16-155` 原 dispose 未删除 |
 | S1-B | `renderer/methods-toggle.ts` | 见 §3.3（新增最小方法 `removeToggleGroup(groupId): boolean`，仅按 groupId 删除单组 toggle 动态状态） | `renderer/index.ts:98` `toggleStates = new Map()`；原全 vendor 无 delete/clear 单组 API |
 | S1-D | `renderer/index.ts`、`renderer/methods-render.ts`、`renderer/methods-render-glass-backdrop.ts` | 见 §3.4（R-26：scene 模糊缓存的“是否在滚动”判定改为帧级 `sceneScrollChangedThisFrame`） | `methods-render-glass-backdrop.ts:419-420` 逐元素比较并更新 `_lastBlurCacheScrollY`，导致同帧第二个场景玻璃误判为静态并命中旧缓存 |
+| S1-E | `renderer/methods-render-background.ts` | 见 §3.5（R-31：solid 背景路径解绑纹理单元 0，消除帧缓冲/纹理反馈回路导致 draw 被丢弃） | `methods-render-background.ts` 的 `backgroundColor` 分支不重绑纹理单元，而上一帧末尾的 `drawCopy(curTex)` 把场景纹理留在单元 0 |
+| S1-E | `renderer/index.ts`、`methods-elements.ts`、`methods-render-glass-backdrop.ts`、`methods-scroll.ts`、`methods-wallpaper.ts` | 见 §3.6（R-21：scene 模糊缓存条目带 scene 内容版本，内容变化即失效） | scene key `scene_<id>_<qRadius>_<k|g>` 不含内容版本，旧条目在滚动停止后会被重新命中 |
 
 ### 3.1 S2 补丁（M2：纹理注入）
 
@@ -116,6 +118,47 @@
   `clearBackdropBlurCache()`”缓解；本补丁不改变该行为，也未以全局关闭 blur cache 的方式掩盖。
 - **差异文件**：本补丁单独 diff → `vendor/VENDOR-PATCH-R26.diff`；当前 vendor 相对上游的**全量**差异
   （S2 / S8 / S1-B / S1-D 四个补丁）→ `vendor/VENDOR-DIFF-UPSTREAM.diff`。
+
+### 3.5 S1-E 补丁（R-31：solid 背景路径的帧缓冲/纹理反馈回路）
+
+- **缺陷**：使用 `setBackgroundColor(...)`（而非 `loadWallpaperFromSource()` 注入 wallpaper）时，非玻璃场景元素
+  （`kind:'plain-rect'`）**只在第一帧被绘制**，第二帧起从场景 FBO 消失；`markAllDirty()` 后仍复现。
+- **根因（实测定位）**：`renderBackground()` 的 solid 分支只调用 `drawSolidFill()`，**不重绑纹理单元**；
+  而上一帧末尾的最终 blit（`drawCopy(curTex)`）把场景纹理 `fboATex` 留在 **纹理单元 0**。下一帧
+  `bindFBO(fboA)` 时，`fboA` 的颜色附件正是 `fboATex` → 构成 **WebGL 帧缓冲/纹理反馈回路**，
+  WebGL 会**静默丢弃**命中反馈回路的 draw。plain-rect 程序声明了 `uContinuousSdf` sampler（默认采样单元 0），
+  因此被丢弃；wallpaper 分支恰好会重绑单元 0（改为壁纸纹理），所以不复现。
+  实测证据：失败帧采样到 `units[0]=fboATex` 且当前 FBO=fboA；每帧绘制前解绑纹理单元后连续三帧均正常。
+- **修复**：`methods-render-background.ts` 的 `backgroundColor` 分支在 `drawSolidFill()` 之前
+  `gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null)`（与 wallpaper 分支“占用单元 0 前先重绑”
+  的既有约定一致）。**只改这一处**，不动 Shader、绘制顺序、玻璃折射算法或任何其它方法。
+- **影响**：solid 背景路径下 plain-rect / progressive-blur / text 场景表面可逐帧正确绘制与更新；
+  wallpaper 路径行为完全不变（该分支未被修改）。
+- **差异文件**：本轮相对上一提交的差异 → `vendor/VENDOR-PATCH-S1E-R31.diff`（24 行）。
+
+### 3.6 S1-E 补丁（R-21：scene 模糊缓存的内容版本）
+
+- **缺陷**：scene 模糊缓存的 key 为 `scene_<id>_<qRadius>_<k|g>`，**不含内容版本**。场景内容变化后，
+  旧条目仍然存在：滚动期间因为“跳过缓存”而看不到旧内容，但**滚动停止后旧条目会被重新命中**，
+  玻璃又显示变化前的场景（第十二轮 QA §五 复现）。
+- **修复**：给 scene 缓存条目增加**场景内容版本**，版本不匹配的条目视为 miss（不删除、不禁用缓存、不改 key 格式）：
+  1. `index.ts`：新增内部字段 `sceneContentVersion = 0`；`backdropBlurCache` 条目类型增加可选 `sceneVersion`。
+  2. `methods-elements.ts`：`setButtons()` 计算**非玻璃表面元素**（`plain-rect` / `progressive-blur` / `text`）的
+     签名（rect + 颜色/内容/字号等绘制相关字段），与上一份元素表比较；增删改任一表面元素即 `sceneContentVersion++`。
+     玻璃元素（`button` / `glass-shape`）**不**参与版本计算 —— 指示器/按压动画不得清空场景缓存（决策 4）。
+  3. `methods-render-glass-backdrop.ts`：scene 分支查表时校验 `entry.sceneVersion === this.sceneContentVersion`，
+     不匹配即按 miss 处理（随后用新模糊覆盖同一 key）；写入条目时记录当前 `sceneContentVersion`。
+  4. `methods-scroll.ts`：`setBackgroundColor()` 真正改变颜色时 `sceneContentVersion++`（背景是场景内容）。
+  5. `methods-wallpaper.ts`：`uploadWallpaper()` 上传新壁纸后 `sceneContentVersion++`（壁纸是场景内容）。
+- **不改动**：不改 `useBlurCache`（保持默认 true）、不清空 `backdropBlurCache`、不改 scene key 格式、
+  不改 `blurCacheMissesPerFrame`、不改 Shader / blur 算法 / 绘制顺序 / 动画参数、不新增公开 API
+  （`sceneContentVersion` 为实例字段）。
+- **生命周期**：版本只随“场景内容”变化递增；条目在版本失配时被当作 miss 并被同 key 的新条目覆盖，
+  不产生额外 key 膨胀（LRU 上限 64 机制不变）。
+- **残留**：运行期**非配置驱动**的表面重绘（例如将来带 enterProgress 动画的表面）不改变配置签名，
+  不会被版本机制发现；此时仍需由上层（Host/Stage）显式失效缓存。
+- **差异文件**：本轮相对上一提交的差异 → `vendor/VENDOR-PATCH-S1E-R21.diff`（161 行）；
+  当前 vendor 相对上游的**全量**差异（S2 / S8 / S1-B / S1-D / S1-E）→ `vendor/VENDOR-DIFF-UPSTREAM.diff`（401 行）。
 
 ## 4. 上游已知问题（来自 `worklog.md` 阅读结论）
 

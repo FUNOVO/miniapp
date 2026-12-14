@@ -498,7 +498,22 @@ export class LiquidGlassRenderer {
     w: number
     h: number
     blurType: 'gauss' | 'kawase'
+    /** [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Scene content version
+     *  this entry was built from. Scene (non-independent) blur entries are
+     *  only reusable while the scene content is unchanged; a mismatch means
+     *  the entry is stale and is treated as a miss. Independent (wallpaper)
+     *  entries do not use it (the wallpaper is replaced, not edited). */
+    sceneVersion?: number
   }>()
+  /** [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Version of the scene
+   *  CONTENT (the non-glass surfaces drawn into the scene FBO plus the
+   *  background). Bumped whenever a surface element is added / removed /
+   *  changed, or when the background (color / wallpaper) changes. Scene blur
+   *  cache entries remember the version they were built from, so a stale
+   *  backdrop can never be reused (R-21). Glass elements ('button' /
+   *  'glass-shape') do NOT bump it — a moving indicator must not invalidate
+   *  the scene blur cache. */
+  sceneContentVersion = 0
   /** Pool of freed cache FBOs ({fb, tex, w, h}). On cache miss we acquire
    *  from here (reusing a size-matched tex+fb, avoiding gl.createTexture /
    *  gl.createFramebuffer + texImage2D allocation cost); on LRU eviction we

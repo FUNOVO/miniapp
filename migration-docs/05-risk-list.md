@@ -53,6 +53,8 @@
 > **第十二轮更新（2026-12-14）**：S1-C 完成。R-26 **已复现但未修复**：两个场景玻璃 + 同帧滚动/内容变化时第二个玻璃命中旧 `scene_*` 缓存，交换玻璃顺序后命中跟随第二个元素；最小修复方案为 render 帧首统一计算滚动标志，待评审并单独登记 vendor patch；S3 门禁仍关闭。R-27 的 resize 防抖（100ms）和 DPR/visualViewport 区分已实现并通过桌面验证，真机地址栏/键盘仍待验证。R-29 增加 Vue 服务在 failed/context-lost/卸载后的安全不可用语义（不提供自动 reinit）。R-30 保持开放。详见 `13-s1-c-viewport-scroll-lifecycle.md`、`qa/s1-c-tests.txt`。
 >
 > **第十三轮更新（2026-12-14）**：R-26 **已修复**（S1-D）：以最小 vendor 补丁把 scene 模糊缓存的滚动判定改为帧级 `sceneScrollChangedThisFrame`（`index.ts` / `methods-render.ts` / `methods-render-glass-backdrop.ts`），登记于 `VENDOR.md` §3.4 与 `VENDOR-PATCH-R26.diff`；同脚本修复前后对照证明：修复前第二块玻璃命中旧缓存且显示旧色，修复后滚动帧不再查询缓存且玻璃反映新场景内容，静止帧命中行为不变。**S1 随之关闭**，下一轮可进入 S2。R-21 仍开放（scene key 无内容版本，滚动期间内容变化后可能再次命中旧条目，由 Host 的 scene 变化清缓存缓解）；R-27/R-29/R-30 状态不变；另新发现 plain-rect 在 `setBackgroundColor` 路径下首帧后不再重绘，S2 前需单独定位。详见 `14-s1-d-r26-cache-scroll-fix.md`、`qa/s1-d-r26-tests.txt`。
+>
+> **第十四轮更新（2026-12-14）**：S2 前置渲染正确性修复完成。**R-21 关闭**（renderer 级场景内容版本 `sceneContentVersion`，scene 缓存条目按版本失效，不清缓存、不关 `useBlurCache`、不改 key 格式）；**R-31 关闭**（solid 背景分支解绑纹理单元 0，消除帧缓冲/纹理反馈回路导致 plain-rect 的 draw 被丢弃）；**R-26 回归通过**（2/3 玻璃、交换顺序、静止命中、useBlurCache=true）。资源计数平衡、空闲无 rAF、`/home`→`/book` 回归正常。**S2 前置门禁通过，S2 本身未开始**；R-23/R-27/R-28/R-29/R-30 状态不变（真机项仍待验证）。详见 `15-s2-preflight-render-correctness.md`、`qa/s1-e-preflight-render-correctness.txt`、`vendor/VENDOR.md` §3.5/§3.6。
 
 **R-21–R-30 状态与处理阶段（第九轮）**
 
@@ -404,6 +406,8 @@
 
 **验证**：P1 接入底栏后用"改场景色 → 看玻璃是否即时更新"复测；`07` §6 已有可复用的探针方法。
 
+**第十四轮更新（S1-E，2026-12-14）**：**R-21 已修复并关闭**。根因是 scene 缓存 key 不含内容版本：旧条目在内容变化后仍然存在，滚动期间因跳过缓存而看不见，但滚动停止后会被重新命中。修复方式为 renderer 级**场景内容版本**（`sceneContentVersion`）：非玻璃表面元素（plain-rect/progressive-blur/text）增删改、背景色变更、壁纸变更时自增；scene 缓存条目记录生成时的版本，版本失配即视为 miss（不删缓存、不关 `useBlurCache`、不改 key 格式）。玻璃元素变化不参与版本计算（保留决策 4）。实测：不滚动改色→玻璃立即显示新内容；滚动期间改色→滚动帧显示新内容；停止滚动后仍为新内容且不再命中旧条目；仅玻璃元素变化时 scene 缓存命中数不变。详见 `15-s2-preflight-render-correctness.md` 与 `vendor/VENDOR.md` §3.6。残留：运行期非配置驱动的表面重绘不改变签名，仍需上层显式失效。
+
 ---
 
 ### R-22 · 真机触摸未验证（S3）
@@ -540,6 +544,8 @@
 **对策**：S2 开始前单独定位（优先比较 `renderBackground()` 的两条路径在 GL 状态/绘制顺序上的差异）；在此之前，Stage 的 Scene 底图继续使用 wallpaper 纹理注入（S1-C 已遵循），避免依赖 `setBackgroundColor`。
 
 **验证**：S2 首个场景表面落地前，用“改色 → 连续两帧读 fboA”的用例确认非玻璃表面逐帧重绘。
+
+**第十四轮更新（S1-E，2026-12-14）**：**R-31 已定位并修复，关闭**。根因不是绘制逻辑，而是 **WebGL 帧缓冲/纹理反馈回路**：`renderBackground()` 的 `backgroundColor` 分支不重绑纹理单元，上一帧末尾的 `drawCopy(curTex)` 把场景纹理 `fboATex` 留在单元 0；下一帧绑定 `fboA`（其附件正是该纹理）后，plain-rect 程序（其 `uContinuousSdf` sampler 默认在单元 0）的 draw 命中反馈回路并被 WebGL **静默丢弃**。wallpaper 分支会重绑单元 0，故不复现。修复仅一处：`methods-render-background.ts` 的 solid 分支在 `drawSolidFill()` 前解绑单元 0。实测：单/多 plain-rect 连续三帧一致、改色/改位置尺寸正确更新、wallpaper 路径不受影响、玻璃能正确采样、滚动/resize/清缓存后仍正常。详见 `15-s2-preflight-render-correctness.md` 与 `vendor/VENDOR.md` §3.5。
 
 ---
 

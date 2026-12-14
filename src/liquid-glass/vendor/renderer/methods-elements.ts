@@ -61,6 +61,31 @@ function elementCacheSignature(el: GlassElementConfig): string {
   ])
 }
 
+/**
+ * [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Signature of a NON-GLASS
+ * scene surface element (plain-rect / progressive-blur / text). These elements
+ * are drawn INTO the scene FBO, so changing them changes the backdrop that
+ * scene-sampling glass elements blur. Glass elements ('button' /
+ * 'glass-shape') return '' — they must NOT invalidate the scene blur cache
+ * (a moving indicator must not clear the cache).
+ */
+function sceneSurfaceSignature(el: GlassElementConfig): string {
+  const rect = el.rect
+  const r = `${rect.x},${rect.y},${rect.w},${rect.h}`
+  if (el.kind === 'plain-rect') {
+    return `plain-rect|${r}|${(el.plainRect?.color ?? []).join(',')}`
+  }
+  if (el.kind === 'progressive-blur') {
+    const pb = el.progressiveBlur
+    return `progressive-blur|${r}|${pb?.blurRadius ?? 0}|${(pb?.tintColor ?? []).join(',')}|${pb?.tintIntensity ?? 0}`
+  }
+  if (el.kind === 'text') {
+    const t = el.text
+    return `text|${r}|${t?.content ?? ''}|${(t?.color ?? []).join(',')}|${t?.fontSizePx ?? 0}|${t?.fontWeight ?? 0}|${t?.align ?? ''}|${t?.wrap ? 1 : 0}|${t?.paddingPx ?? 0}|${t?.valign ?? ''}|${t?.halo ?? ''}`
+  }
+  return ''
+}
+
 declare module './index' {
   interface LiquidGlassRenderer {
     setElements(configs: GlassElementConfig[]): void
@@ -81,6 +106,32 @@ export const elementMethods = {
   setButtons(this: LiquidGlassRenderer, configs: GlassElementConfig[]) {
     const prevIds = new Set(this.buttonConfigs.map((b) => b.id))
     const nextIds = new Set(configs.map((b) => b.id))
+    // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Bump the scene content
+    // version whenever a NON-GLASS surface element is added / removed /
+    // changed. Scene blur cache entries remember the version they were built
+    // from, so a stale backdrop can never be reused after the scene content
+    // changed (R-21). Glass-only changes do not bump it, so indicator /
+    // press animations keep the cache warm.
+    const prevSurface = new Map<string, string>()
+    for (const p of this.buttonConfigs) {
+      const sig = sceneSurfaceSignature(p)
+      if (sig) prevSurface.set(p.id, sig)
+    }
+    const nextSurface = new Map<string, string>()
+    for (const n of configs) {
+      const sig = sceneSurfaceSignature(n)
+      if (sig) nextSurface.set(n.id, sig)
+    }
+    let sceneContentChanged = prevSurface.size !== nextSurface.size
+    if (!sceneContentChanged) {
+      for (const [id, sig] of nextSurface) {
+        if (prevSurface.get(id) !== sig) {
+          sceneContentChanged = true
+          break
+        }
+      }
+    }
+    if (sceneContentChanged) this.sceneContentVersion++
     // Mark new buttons as needing rasterization.
     for (const id of nextIds) if (!prevIds.has(id)) this.fgDirtyIds.add(id)
     // Mark buttons whose label/rect/color/icon changed as needing rasterization.
