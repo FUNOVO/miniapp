@@ -5,6 +5,7 @@ import MineView from '../views/MineView.vue'
 import DetailView from '../views/DetailView.vue'
 import LoginView from '../views/LoginView.vue'
 import CheckInView from '../views/CheckInView.vue'
+import GlassLabView from '../views/GlassLabView.vue'
 import { ensureSessionRestored, isLoggedIn } from '../stores/booking'
 
 const routes = [
@@ -28,6 +29,13 @@ const routes = [
     name: 'detail',
     component: DetailView,
     meta: { title: '预约详情', hideTab: true },
+  },
+  {
+    // P0 独立实验页：不属于业务路由，hideTab 复用现有机制，不进 TabBar
+    path: '/liquid-glass-lab',
+    name: 'glass-lab',
+    component: GlassLabView,
+    meta: { title: 'Liquid Glass Lab', hideTab: true },
   },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
