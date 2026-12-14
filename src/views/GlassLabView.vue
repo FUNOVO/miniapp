@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import TopBar from '../components/TopBar.vue'
 import GlassLabCanvas from '../liquid-glass/components/GlassLabCanvas.vue'
 import { createTestPattern } from '../liquid-glass/adapter/test-pattern.js'
-import { makeP0Glass, P0_GLASS_ID } from '../liquid-glass/adapter/p0-elements.js'
+import { buildP0Elements, P0_GLASS_ID } from '../liquid-glass/adapter/p0-elements.js'
 import { LiquidGlassRenderer } from '../liquid-glass/vendor/renderer/index.ts'
 
 const router = useRouter()
@@ -15,6 +15,7 @@ const lastError = ref('')
 const disposedState = ref(null)
 const paused = ref(false)
 const phase = ref(0)
+const mode = ref('A1')
 
 let host = null
 let pattern = null
@@ -31,6 +32,24 @@ function readWallpaperInfo() {
     version: r.wallpaperVersion,
     phase: pattern ? pattern.getPhase() : -1,
   }
+}
+
+function applyElements() {
+  if (!host) return
+  const r = host.renderer
+  const elements = buildP0Elements(mode.value)
+  r.setElements(elements)
+  // Scene-reading glass caches its blurred backdrop by (element id, radius);
+  // when scene content changes the cache must be cleared explicitly (upstream
+  // find: setElements() does not invalidate backdropBlurCache).
+  r.clearBackdropBlurCache()
+  console.log('[glass-lab] elements set:', {
+    mode: mode.value,
+    ids: elements.map((e) => e.id),
+    kinds: elements.map((e) => e.kind),
+    glassIndependent: elements.find((e) => e.id === P0_GLASS_ID)?.independentBackdrop,
+    hasState: r.buttonStates.has(P0_GLASS_ID),
+  })
 }
 
 function tick() {
@@ -59,15 +78,7 @@ function onReady(h) {
   console.log('[glass-lab] renderer ready:', info.value)
   console.log('[glass-lab] wallpaper injected:', wallpaperInfo.value)
 
-  // S5: single glass element sampling the injected wallpaper (A1).
-  const glass = makeP0Glass({ independentBackdrop: true })
-  r.setElements([glass])
-  console.log('[glass-lab] elements set (A1):', {
-    id: P0_GLASS_ID,
-    kind: glass.kind,
-    hasState: r.buttonStates.has(P0_GLASS_ID),
-    independentBackdrop: glass.independentBackdrop,
-  })
+  applyElements()
 
   window.__glassLab = {
     host: h,
@@ -81,6 +92,11 @@ function onReady(h) {
 
 function togglePause() {
   paused.value = !paused.value
+}
+
+function toggleMode() {
+  mode.value = mode.value === 'A1' ? 'A2' : 'A1'
+  applyElements()
 }
 
 function onDisposed(state) {
@@ -116,6 +132,9 @@ onBeforeUnmount(() => {
         <button class="lab-btn" type="button" @click="togglePause">
           {{ paused ? '恢复图案' : '暂停图案' }}
         </button>
+        <button class="lab-btn" type="button" @click="toggleMode">
+          采样路径: {{ mode === 'A1' ? 'A1 壁纸' : 'A2 场景' }}
+        </button>
         <span class="lab-hint">纹理 phase: {{ phase }}</span>
       </div>
 
@@ -134,8 +153,9 @@ onBeforeUnmount(() => {
       </section>
 
       <section v-if="wallpaperInfo" class="card lab-card">
-        <h2>纹理</h2>
+        <h2>纹理与采样路径</h2>
         <dl class="lab-grid">
+          <dt>采样路径</dt><dd>{{ mode }}（{{ mode === 'A1' ? '玻璃采样注入的壁纸纹理' : '玻璃采样场景 FBO' }}）</dd>
           <dt>wallpaperReady</dt><dd>{{ wallpaperInfo.ready }}</dd>
           <dt>wallpaperSize</dt><dd>{{ wallpaperInfo.size.join(' × ') }}</dd>
           <dt>wallpaperVersion</dt><dd>{{ wallpaperInfo.version }}</dd>
@@ -163,7 +183,8 @@ onBeforeUnmount(() => {
 .lab-toolbar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 .lab-btn {
   padding: 8px 14px;

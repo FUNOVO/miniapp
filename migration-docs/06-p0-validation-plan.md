@@ -349,7 +349,7 @@ GlassLabView.vue
 |---|---|---|---|
 | 1 | `p0-bar-top` | `plain-rect` | 场景内容：横向色条（横穿玻璃下方，用于观察弯折） |
 | 2 | `p0-text-scene` | `text` | 场景内容：`玻璃后面的文字`（验证文字被折射时是否可读/弯曲） |
-| 3 | `p0-grid` | `plain-rect` | 场景内容：细长竖条阵列（量化位移） |
+| 3 | `p0-grid` | `text`（竖条字符阵列；`plain-rect` 只能画单个纯色圆角矩形，故用 renderer 自己的文字光栅器绘制，仍是自绘场景内容） | 场景内容：细长竖条阵列（量化位移） |
 | 4 | **`p0-glass`** | **`button`** | **被测玻璃**：200×120，r=28，折射 12/-24，blur 8，色散开 |
 
 > 前 3 个元素必须是"非玻璃"，否则它们会被画进 ping-pong 的另一侧缓冲，导致玻璃采不到。依据：`renderNonGlassElement` 返回 true 时直接画到当前 FBO（`methods-render.ts:184-205`）。
