@@ -198,12 +198,74 @@
 
 ## 9. P1-2 实施要点（待审查，不写代码）
 
-1. `watch(() => route.name, syncTab)`；`syncTab` 内 `TAB_INDEX[route.name]` 兜底 0。
-2. 挂载 `ready` 后调用一次 `syncTab({ instant: true })`（即首次 `setTabSelected(index, 3)`，依赖 `ensureToggleState` 的 initialFraction 落位）。
-3. 调用前校验 `host && !failed`；失败回退后停止调用。
+1. `TabBar.vue` 仅把 `route.name` 映射为 `selectedIndex` 并传 prop（契约见 §9.1），**不接触 renderer**。
+2. `useGlassTabBar()` 在 `setElements` 完成后用当前 `selectedIndex` 首次调用 `setTabSelected(index, 3)`（依赖 `ensureToggleState` 的 initialFraction 落位，不播放 0→index）。
+3. 调用前校验 `host && !failed`；失败回退后停止调用；同一 index 去重。
 4. 不做防抖、不做二次 tween、不接管点击（DOM `router-link` 继续负责跳转）。
 5. 不实现拖拽、不画 canvas 文字/图标。
 6. 验收：三个 tab 点击 → 指示器弹簧滑动；首帧不滑动；快速切换最终位置正确；同一 tab 不重放；hideTab 重进首帧正确；无泄漏；`npm run build` 通过；按压裁切有截图记录。
+
+---
+
+## 9.1 Vue 与 Renderer 的状态同步接口（第七轮 S0 补充）
+
+> 本节是 P1-2 的实现契约。**不改变**四项既定决策，也不改变 canvas 几何/mask/HEADROOM。
+
+### 9.1.1 职责边界（明确"谁能碰 Renderer"）
+
+| 层 | 职责 | 禁止 |
+|---|---|---|
+| `TabBar.vue` | 依据 `route.name` 计算 `selectedIndex`（home→0 / book→1 / mine→2），作为 prop 传给 canvas；负责 DOM 点击、尺寸实测 | **不得** import / 访问 `renderer`、`host`、`toggleStates`；不得直接调 `setTabSelected` |
+| `GlassTabBarCanvas.vue` | 接收 `layout` 与 `selectedIndex`，转交给 composable；渲染 canvas 元素 | **不得**把 `window.__glassTabBar` 当正式业务 API；不得在组件内做路由判断 |
+| `useGlassTabBar()` | 持有 `host` / `failed` / `syncedIndex`；完成初始化后同步 index；负责 dispose | 不得把 `host` 暴露给父组件作为业务入口 |
+
+`window.__glassTabBar` 仅保留为 **DEV 调试探针**（`import.meta.env.DEV`），不属于 P1-2 的调用通道；业务代码/验收脚本不得依赖它完成同步。
+
+### 9.1.2 数据流
+
+```
+route.name ──(TabBar.vue: TAB_INDEX)──> selectedIndex prop
+        ──> GlassTabBarCanvas.vue ──> useGlassTabBar(selectedIndex getter)
+        ──> renderer.setTabSelected(TABBAR_GROUP_ID, index, 3)
+```
+
+- `selectedIndex` 只由路由派生，**不**由点击事件直接设置（点击 → router → route.name → prop），避免双数据源。
+- `hideTab` 页面：`TabBar` 整体卸载，`selectedIndex` 不参与同步。
+- 未识别的 `route.name`（过渡帧）→ 兜底 0，但只在 TabBar 存活时生效。
+
+### 9.1.3 首次同步的时序（硬约束）
+
+```
+apply(layout):
+  1. createRendererHost / resize
+  2. loadWallpaperFromSource(texture)
+  3. setElements([container, indicator])     ← 元素必须先存在
+  4. clearBackdropBlurCache()
+  5. syncSelectedIndex({ first: true })      ← 此刻调用；渲染器尚未执行首帧 rAF
+  return
+（随后 renderer 的 rAF 才真正绘制）
+```
+
+- 首次调用必须使用**当前真实 index**，不得固定传 0；
+- 由于 `ensureToggleState(groupId, index, …)` 以 `initialFraction = index` 创建状态（`methods-toggle.ts:62-63`），首次不会播放 0→index 的横向动画；
+- `setElements` 内部会 `requestRender()`；`setTabSelected` 只改状态并 `markGroupDirty`，首帧渲染即包含正确 fraction。
+
+### 9.1.4 后续同步规则
+
+1. `watch(() => selectedIndex)`；值变化才调用 `setTabSelected`；
+2. 同一个 index 不重复调用（`syncedIndex` 去重 + renderer 自身的 `targetFraction === tabIndex` 早退）；
+3. `failed === true` 或 `host === null` 时**禁止**调用；
+4. 不做 Vue 侧 tween、不做第二套弹簧；动画完全由 renderer 的 `fraction / press / scaleX / scaleY / velocity / markGroupDirty / startAnimation` 驱动；
+5. 布局变化（resize）重新 `apply()` 时，只重建纹理/元素；若 `syncedIndex` 未变则不再调用 `setTabSelected`（保留当前 fraction）。
+
+### 9.1.5 P1-1 ResizeObserver 后续优化项（记录，不阻塞 P1-2）
+
+| 观察 | 现状 | 后续优化 |
+|---|---|---|
+| IDE 窗口不可见时，390px 模拟下 RO 未自动触发（手动 `dispatchEvent('resize')` 后正常） | `TabBar.vue` 用 `ResizeObserver(nav + 每个 tab)` + `window.resize` | 增加 `visualViewport.resize` 监听（移动端地址栏收缩）；必要时将 RO 目标改为 canvas 自身（尺寸由 style 决定，避免依赖 nav） |
+| 首次测量 + RO 首次回调会重复 `measure` | composable 已按 rect key 去重，不会重复 apply | 保持 |
+| DPR 变化（浏览器缩放/跨屏拖动） | `renderer.dpr` 只在 host 创建时设置一次 | 后续可监听 `matchMedia('(resolution: Xdppx)')` 并重建 host；P1-2 不做 |
+| safe-area 真机值 | 未验证 | 真机阶段核对 `paddingBottom` 与 canvas 高度 |
 
 ---
 
