@@ -1001,3 +1001,21 @@ TabBar.vue（保留）
 | App / 布局 / 层级 | `src/App.vue:10-14`；`src/styles/main.css:35,72-81,93-99,171-174,237-256,312-323,379-390`；`TopBar.vue:35-47`；`TabBar.vue:17-18,85-92,114,130-137`；`GlassTabBarCanvas.vue:32-36,55-70` |
 | 页面背景 | `HomeView.vue:234,554-563`；`BookView.vue:475,704-720`；`DetailView.vue:192-199`；`MineView.vue:390` |
 | P1 实现与验收 | `src/liquid-glass/adapter/use-glass-tabbar.js`；`migration-docs/qa/p1-1-*`、`p1-2-*` |
+
+---
+
+## 第十轮修订说明（S1-A 实施后追加；历史审计结论保留）
+
+> 本节为第十轮实施 S1-A 后的追加修订，不修改/不删除前文历史审计结论。实施与验收细节见 `migration-docs/11-s1-a-global-glass-stage-foundation.md` 与 `migration-docs/qa/s1-a-tests.txt`。
+
+| 项 | 第十轮实际情况 | 对本文的说明 |
+|---|---|---|
+| 实施范围 | 第十轮任务书将 S1 拆分为 **S1-A**（全局 Stage 最小可运行骨架）并仅授权 S1-A；**S1-B / S1-C / S2 未开始** | §8.1 / §15 中的注册表、Scene、滚动同步、setContentHeight、缓存协调、完整监控、reinit 均未实现，仍为未开始 |
+| 新增路径 | 实际采用 `src/liquid-glass/host/GlassRendererHost.js`、`src/liquid-glass/components/GlassStage.vue`（任务书建议路径），并修改 `src/App.vue` | 与 §8.1 计划路径 `stage/glass-renderer-host.js`、`stage/glass-stage.vue` 不同；职责与边界一致，后续以实际路径为准 |
+| Host 内部状态 | 实际为私有字段：`renderer` / `canvas` / `initialized` / `failed` / `disposed` / `contextLost` + `status` / `failurePhase` / counters；`snapshot()` 仅返回纯对象、不含 renderer/gl 引用 | 与 §4.2 职责矩阵一致；未实现 §4.3 中注册表/Scene/滚动/缓存/reinit 等未授权接口 |
+| 初始化时机（Q9） | 按第十轮任务书验收 A，App 挂载 `onMounted` 即创建（eager）；Q9 懒创建仍待评审 | 本轮未自行决定改为懒创建；若后续改为懒创建需在 S1-B 设计触发机制 |
+| Stage 可见性 | S1-A 不加载 wallpaper/backgroundColor/elements，Stage 默认 `visible=false`（`.glass-stage` 为 `visibility:hidden`），几何/层级（fixed、min(100vw,460px)、100dvh、z0、pointer-events:none）已按 §6.2 落位 | 避免不透明 canvas 遮挡页面或改变视觉；开启可见需与 S2 的页面表面/`.page-layer` z1 层级一起评审；§6.4 的 F4-B 方向不变 |
+| DPR / resize | Host 设置 `dpr=min(devicePixelRatio,2)`、`blurDownsample=4` 于首次 resize 前；监听 surface `ResizeObserver` 与 `window resize`，DPR 仅在 resize 回调中更新；未接 `matchMedia` | Q6（DPR 上限/上限策略与真机行为）、Q4/Q7（地址栏/键盘/visualViewport）仍待真机验证，未写死策略 |
+| 过渡期 Canvas 事实 | 因 P1-2 旧底栏按任务书保持原样，非 hideTab 路由同时存在 **2 个 Canvas / 2 个 Renderer**（Stage `#glass-stage` + 旧底栏 `glass-tabbar-canvas` z99）；`/login` 等 hideTab 路由仅 Stage 1 个 | 属 §8.1 F4-C 兼容过渡，D1 最终单 Canvas 目标不变；退出条件仍为 S3 迁移底栏并移除旧 canvas |
+| 调试探针 | `window.__glassStage`（DEV only）仅提供 `snapshot()` / `state` 只读调试信息；无 `window.__glassRenderer` | 符合 §4.3 硬约束；registry/帧计数待 S1-B/后续补充；不构成业务 API |
+| §15 前置检查清单状态 | 第 1、2、3、6、9、10、13 项已在 S1-A 范围内验证（见文档 11 §9）；第 4、5、7、8、11、12 项未开始 | 仅追加状态说明，原表“未开始”历史记录保留；S1 整体尚未完成，未进入 S2 |

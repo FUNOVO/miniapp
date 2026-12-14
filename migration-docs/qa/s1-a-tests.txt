@@ -1,0 +1,197 @@
+S1-A 全局 Glass Stage 最小可运行骨架 · 验证记录（第十轮）
+环境：IDE 内置 Chromium（ANGLE / NVIDIA RTX 3050 Laptop GPU, D3D11），WebGL 1.0，DPR=1，
+      视口 1280×756，dev server http://127.0.0.1:5173
+测试注入：Page.addScriptToEvaluateOnNewDocument（仅测试期间，测试后已移除，不写入仓库）
+  计数：getContext、GL create/delete（texture/framebuffer/program/buffer/shader）、drawArrays/drawElements、
+        requestAnimationFrame/cancelAnimationFrame、addEventListener/removeEventListener（webglcontextlost/resize）
+  异常注入：URL 参数（见 C 节）：
+    qaFail=stagewebgl    仅 #glass-stage 的 getContext('webgl') 返回 null
+    qaFail=rendererstage 仅 #glass-stage 上下文的 getProgramParameter(LINK_STATUS) 首次返回 false
+    qaFail=webgl         全部 getContext('webgl') 返回 null
+说明：S1-A Stage 不加载 wallpaper / elements，renderer.render() 在 !wallpaperReady && !backgroundColor 处早退，
+      不产生业务视觉；Stage 默认 visibility:hidden（visible=false），几何/层级已按 10 号文档落位。
+
+======================================================================
+一、A. 生命周期
+======================================================================
+1. 首次进入 /（正常路径）
+   stage state=ready；Host snapshot：status=ready, initialized=true, failed=false, disposed=false,
+   contextLost=false, dpr=1, blurDownsample=4, cssSize=[460,756], canvasPixelSize=[460,756],
+   fboSize=[460,756], programs={total:19, created:19, linked:19},
+   glInfo={webglVersion:"WebGL 1.0 (OpenGL ES 2.0 Chromium)", maxTextureImageUnits:16, glRenderer:"ANGLE (... RTX 3050 ... D3D11)"}
+   stats 初始：initAttempts=1, rendererCreateAttempts=1, rendererCreated=1, rendererCreateFailures=0,
+   rendererDisposed=0, rendererResizeCalls=1, canvasCreated=1, canvasRemoved=0, disposeCalls=0,
+   failures=0, contextLostEvents=0；initDurationMs≈100–116ms（两次独立加载）
+   window.__glassRenderer === undefined；DEV 探针 window.__glassStage 仅暴露 snapshot()/state
+
+2. 连续路由切换（清空 localStorage 后重新加载 /，6 次切换）
+   初始 #/ → 1 #/book → 2 #/login → 3 #/ → 4 #/book → 5 #/login → 6 #/
+   每一步：stageState=ready, status=ready, initAttempts=1, rendererCreated=1, rendererDisposed=0,
+           disposeCalls=0, stageCanvas=true, sameProbe=true（同一 Stage 实例/同一 Host）
+   /login：page=login, tabCanvas=false, navClass=null, totalCanvases=1（仅 Stage canvas）
+   /book、/：page=book/home, tabCanvas=true, navClass="tabbar tabbar--glass", totalCanvases=2
+   结论：路由切换不重建、不销毁 Stage，Page 组件卸载不影响 Stage。
+
+3. 应用卸载（document.querySelector('#app').__vue_app__.unmount()）
+   unmountError=null；appHtml=""；canvases=0；window.__glassStage=undefined；window.__glassTabBar=undefined
+   监听移除（add/remove 成对）：
+     #glass-stage:webglcontextlost ×1；window:resize 全部；TabBar canvas:webglcontextlost 全部
+   GL 累计计数（正常 / 卸载）：
+     createTexture 42 / deleteTexture 42
+     createFramebuffer 36 / deleteFramebuffer 36
+     createProgram 39 / deleteProgram 39
+     createBuffer 2 / deleteBuffer 2
+     loseContextCalls=1；rafActive=0
+   控制台：[glass-stage] disposed {stats, status:"disposed"}；无异常
+   说明：39 program = Stage 19 + P1-2 底栏 19 + 底栏懒创建 kawase 1（旧代码未改）。
+
+4. 重复 dispose / 重新挂载（卸载 App 后独立创建临时容器 320×200 测试 Host）
+   initOk=true；status=ready, cssSize=[320,200], canvasPixelSize=[320,200], programs=19/19,
+   rendererCreated=1, 容器内 canvas=1
+   dispose #1：status=disposed, disposed=true, canvasAttached=false, disposeCalls=1,
+     rendererDisposeCalls=1, rendererDisposed=1, canvasRemoved=1, contextDropRequests=1,
+     lastDispose={ok:true, rafIdAfter:null, animRafIdAfter:null}，无异常
+   dispose #2：disposeCalls=2, repeatedDisposeNoops=1；rendererDisposed 仍=1、canvasRemoved 仍=1、
+     contextDropRequests 仍=1（无重复释放）
+   dispose #3：无异常，repeatedDisposeNoops=2
+   dispose 后 init()：返回 false（不重建 canvas / renderer）；容器内 canvas=0
+
+======================================================================
+二、B. Canvas
+======================================================================
+1. 桌面 1280×756 / DPR=1
+   .glass-stage rect=[410,0,460,756]（宽 460=min(100vw,460)，x=(1280-460)/2 居中），
+     position=fixed, zIndex=0, pointerEvents=none, visibility=hidden, transform=translateX(-50%)
+   .stage-surface rect=[410,0,460,756], pointerEvents=none
+   #glass-stage rect=[410,0,460,756], pixel=[460,756], pointerEvents=none, visibility=hidden（继承）
+   旧底栏 canvas.glass-tabbar-canvas rect=[410,674.5,460,81.5], zIndex=99, visibility=visible（未改动）
+   旧底栏 nav.tabbar zIndex=100, class="tabbar tabbar--glass"（未改动）
+   .app-shell 子元素顺序：DIV.glass-stage / DIV.page.home / NAV.tabbar（页面 DOM 原样）
+2. 窄屏 390×844 / DPR=1（Emulation + ResizeObserver/手动 resize 事件任一路径）
+   stage rect=[0,0,390,844]；canvasPixelSize=[390,844]；fboSize=[390,844]；hostDpr=1；
+   rendererResizeCalls=2；旧底栏 canvas rect=[0,762.5,390,81.5]，互不遮挡
+3. DPR 变化（390×844，Emulation deviceScaleFactor=2，再派发 resize）
+   devicePixelRatio=2 → hostDpr=2；canvasPixelSize=[780,1688]；fboSize=[780,1688]；
+   rendererResizeCalls=3；status=ready；空闲 rafActive=0
+   注：仅改 Emulation DPR 不会自动触发 resize 事件，Host 在 resize 监听中更新 dpr；
+       真机 DPR 变化 / 跨屏切换未测（见文档 11 已知限制）。
+4. DPR 上限（Emulation deviceScaleFactor=3 + resize）
+   devicePixelRatio=3 → hostDpr 仍=2（cap=2）；canvasPixelSize 仍=[780,1688]；
+   rendererResizeCalls 仍=3（尺寸/DPR 未变不重复 resize）
+5. 恢复 1280×756 / DPR=1 + resize
+   stage rect=[410,0,460,756]；canvasPixelSize=[460,756]；fboSize=[460,756]；
+   hostDpr=1；rendererResizeCalls=4；status=ready
+6. 交互不拦截
+   BrowserClick 点击底栏“选座” → URL #/book，页面正常切换，旧底栏 canvas 与 DOM 点击正常；
+   Stage pointer-events=none 且 visibility=hidden，未遮挡页面 DOM / 旧底栏。
+
+======================================================================
+三、C. 异常处理
+======================================================================
+1. WebGL Context 创建失败（仅 Stage 失败：qaFail=stagewebgl）
+   stage：state=failed, data-glass-stage-failure=renderer, stage 容器内 children=0, #glass-stage 不存在
+   Host snapshot：status=failed, initialized=false, failed=true, failurePhase=renderer,
+     failureMessage="WebGL not supported", canvasAttached=false,
+     stats={initAttempts:1, canvasCreated:1, canvasRemoved:1, rendererCreateAttempts:1,
+            rendererCreated:0, rendererCreateFailures:1, failures:1, contextDropRequests:0}
+   canvases=[glass-tabbar-canvas]（旧底栏正常初始化：tabReady=true, z=99,
+     nav class="tabbar tabbar--glass", padding-left=40px, background=transparent）
+   页面：page=home 正常；点击“选座” → #/book，page=book, tabFraction target=1（旧底栏路由联动正常）
+   无 __glassRenderer；无失效 canvas 残留；无 Stage 残留监听
+
+2. Renderer 初始化异常（构造中途抛错：qaFail=rendererstage）
+   注入：Stage 上下文首次 getProgramParameter(LINK_STATUS) 返回 false → createProgram 抛
+     Error: Program link error:
+   stage：state=failed, failure=renderer, children=0, #glass-stage 不存在
+   Host snapshot：status=failed, failurePhase=renderer, failureMessage="Program link error: ",
+     canvasAttached=false, stats={canvasCreated:1, canvasRemoved:1, rendererCreateAttempts:1,
+     rendererCreated:0, rendererCreateFailures:1, contextDropRequests:1, failures:1}
+   loseContextCalls=1（无 renderer 引用可 dispose，移除 canvas 前尽力取回该 canvas 上下文并丢弃，
+     回收构造中途已创建的 GL 对象）
+   旧底栏未受影响：tabReady=true，canvas.glass-tabbar-canvas 存在 z=99，nav glass 模式正常；
+   页面 home 正常
+
+3. WebGL Context Lost（正常加载后对 #glass-stage 调 WEBGL_lose_context.loseContext()）
+   before：status=ready；canvases=[glass-stage, glass-tabbar-canvas]；drawArrays 累计 27
+   after（700ms）：
+     event.defaultPrevented === true（Host 监听器调用 preventDefault）
+     stage：state=context-lost, data-glass-stage-failure=context-lost, 容器 children=0,
+       #glass-stage 不存在；window.__glassStage.snapshot() 可读
+     snapshot：status=context-lost, initialized=false, failed=true, disposed=false, contextLost=true,
+       failurePhase=context-lost, failureMessage="WebGL context lost", canvasAttached=false,
+       live=null, stats={canvasRemoved:1, rendererDisposeCalls:1, rendererDisposed:1,
+       rendererDisposeErrors:0, contextLostEvents:1, contextDropRequests:0, failures:1,
+       lastDispose:{ok:true, rafIdAfter:null, animRafIdAfter:null}}
+     canvases=[glass-tabbar-canvas]（旧底栏保持可见 z=99，nav glass 模式正常）
+     drawArrays 27 → 27（无新增绘制）；rafActive=0
+     Host 监听已移除：window:resize、#glass-stage:webglcontextlost
+     无自动恢复 / 未重建 renderer / 未重新创建 canvas
+   之后：
+     点击“选座” → #/book，page=book，activeTab=选座，tabFraction target=1；
+       旧底栏继续绘制 drawByCanvas.other 27 → 356
+     Stage 保持 status=context-lost，rendererResizeCalls 仍=1，disposeCalls=0；
+       派发 window resize 不触发 Stage 任何操作
+
+4. 全局 WebGL 不可用（qaFail=webgl）
+   Stage：state=failed, failurePhase=renderer, #glass-stage 不存在, canvases=0
+   旧底栏按 P1-1 既有逻辑回退 DOM：nav class="tabbar", padding-left=10px,
+     background=rgba(255,255,255,0.95), backdrop-filter=blur(14px)
+   页面 home 正常；点击“选座” → #/book，page=book 正常
+
+======================================================================
+四、D. 资源统计
+======================================================================
+1. Host 统计（正常运行时，resize 验证后）
+   initAttempts=1；rendererCreateAttempts=1；rendererCreated=1；rendererCreateFailures=0；
+   rendererDisposed=0；rendererDisposeErrors=0；rendererResizeCalls=4；canvasCreated=1；
+   canvasRemoved=0；contextLostEvents=0；contextDropRequests=0；failures=0；disposeCalls=0
+2. 整页资源（正常 / 路由测试）
+   Stage：1 canvas / 1 WebGL Context / 1 Renderer（全程未重建）
+   旧底栏（P1-2 保持原样）：1 canvas / 1 renderer（仅 TabBar 挂载时；/login 等 hideTab 路由卸载后为 0）
+   整页：/book、/、/mine 同时存在 2 canvas（Stage #glass-stage + 旧 glass-tabbar-canvas）与 2 个 WebGL Context；
+        /login 只有 1 canvas（Stage）
+   说明：getContext 成功返回计数：首次加载 2（Stage 1 + 旧底栏 1）；路由测试因旧底栏在 hideTab
+        往返时重新挂载，累计 4；Stage 自身始终 1。S1-A 过渡事实 F4-C，D1 单 Canvas 目标不变（S3 迁移退出）。
+3. 空闲 rAF
+   静止 900ms：requestAnimationFrame 调用增量 0，active=0；
+   Stage live：needsRedraw=false, rafId=null, animRafId=null；
+   旧底栏：animRafId=null, rafId=null, fraction=0/target=0
+4. 关键资源创建/销毁
+   正常卸载：texture 42/42、framebuffer 36/36、program 39/39、buffer 2/2（净差 0）
+   Stage 程序：19/19 created & linked（snapshot.programs）
+   失败场景：见 C 节 stats；rendererstage 构造中途失败已 loseContext 1 次
+   未修改 Renderer 核心 / 未新增 vendor patch；资源计数通过测试注入获得，不进入仓库
+
+======================================================================
+五、E. 构建
+======================================================================
+1. npm run build
+   成功：134 modules transformed
+   dist/index.html 0.63 kB (gzip 0.43)
+   dist/assets/index-C2TZRNnv.css 30.11 kB (gzip 6.46)
+   dist/assets/index-Berh8RF2.js 462.52 kB (gzip 142.17)
+   唯一警告：vendor/renderer/index.ts "use client" directive ignored（既有）
+2. 回滚开关构建：VITE_GLASS_STAGE=0 npm run build
+   成功：134 modules；JS 453.00 kB (gzip 139.55)；CSS 29.78 kB (gzip 6.38)
+   dist JS 中 "glass-stage" / "__glassStage" 出现次数 = 0（Stage 被摇树移除，页面与 P1-2 不受影响）
+
+======================================================================
+六、F. 页面与 P1-2 回归
+======================================================================
+- /home：page=home，玻璃底栏正常（z99 canvas + z100 nav），Stage ready/hidden
+- /book：BrowserClick 底栏“选座”进入；page=book，底栏选中态与 fraction/target=1 正常；截图目视无异常
+- /mine：写入测试 token（library-booking:token / user，后端未启动仅 500，不影响布局）后
+   page=mine，activeTab=我的，tabFraction target=2，Stage ready initAttempts=1，canvases=2；
+   点击“首页” → page=home，activeTab=首页，fraction/target=0，rafActive=0（空闲）
+- /login：清空 localStorage 后进入；page=login，#/ 不跳转，TabBar 隐藏（tabCanvas=false/nav=null），
+   Stage 保持 ready、canvas 仍在（1 canvas），不影响登录页渲染
+- 旧底栏路由联动（P1-2 基线）：/book→target 1、/mine→target 2、/#→target 0；无重复 renderer 创建（Stage）
+- 测试结束：已恢复 Emulation 默认视口、清理 localStorage 测试 token、移除全部注入脚本
+
+======================================================================
+七、未验证 / 待后续
+======================================================================
+- 真机触摸、iOS Safari、真实设备 DPR 切换与内存曲线（Q6/Q7，[待真机验证]）
+- 地址栏/键盘/visualViewport 尺寸抖动策略（Q4）
+- Context 恢复/重建（明确不在 S1-A 范围）
+- 真实玻璃/场景渲染效果（不加载 wallpaper/elements，S1-A 无业务视觉输出）
