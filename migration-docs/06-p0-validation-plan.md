@@ -24,6 +24,8 @@
 > ⑤ 同步修正 `03` §3.1 第 4 条：`setElements()` 后不需要调用 `setInteractiveValue()`，仅 toggle/tab 等需要。
 >
 > **实施与验收结果见 `07-p0-acceptance-record.md`**（S1–S8 全部通过）。
+>
+> **当前状态：P0 已完成（2026-12-14）。** 本文 §1–§10 为实现前的原始验证方案，保留作为历史依据；§8 已补状态列，§11 已清理已解决项，§12 已替换为实际验收结论。P1 的前置检查见 `08-p1-tabbar-implementation-plan.md`。
 
 ---
 
@@ -392,16 +394,18 @@ pointerup / cancel / leave → renderer.setPressed('p0-glass', false)
 
 ## 8. P0 开发顺序（每步都可独立验证）
 
-| 步 | 内容 | 完成标志 | 失败即停的条件 |
+| 步 | 内容 | 完成标志 | 状态（提交） |
 |---|---|---|---|
-| S1 | 复制 `vendor/`（renderer + shaders + LICENSE）+ 写 `VENDOR.md` | `npm run dev` 无报错；`import` 不报解析错误 | `.ts` 无法被 Vite 解析 → 转 esbuild 预编译 |
-| S2 | patch `methods-wallpaper.ts`（抽出 `uploadWallpaper` + 新增 `loadWallpaperFromSource`） | `git diff` 只有该文件；`loadWallpaper('...')` 行为不变（可用 data-URL 图片手测） | `texImage2D` 报错 → 检查参数/尺寸 |
-| S3 | `renderer-host.js`：构造 + dpr + resize + dispose | 控制台打印 19 个 program、`gl.RENDERER`、`fboW/H`；dispose 后无 rAF | shader 链接失败 → 记录 `getShaderInfoLog`，触发 R-02 |
-| S4 | `test-pattern.js` + 注入静态图案 | 画面出现图案（无玻璃）；4 个角标颜色位置正确 | 图案上下颠倒 → 检查 `UNPACK_FLIP_Y` / `coverUv` |
-| S5 | `p0-elements.js` + 单个玻璃（A1 壁纸采样） | 玻璃内部出现图案的弯折/放大 | 玻璃全黑/全白 → 检查 required fields（§4.2） |
-| S6 | 加 3 个非玻璃元素 + 切到 A2 场景采样 | 玻璃内能看到`p0-bar-top` 的弯折 | 看不到 → 检查元素顺序/z 序 |
-| S7 | 指针按压 | `pressProgress` 0→1，玻璃轻微放大 + 白色光晕 | 无反应 → 检查 `kind`/`isInteractive` |
-| S8 | 泄漏检测 + 验收记录 | 见 §9 的 8 条全过 | 任一不过则记录为风险 |
+| S1 | 复制 `vendor/`（renderer + shaders + LICENSE）+ 写 `VENDOR.md` | `npm run dev` 无报错；`import` 不报解析错误 | ✅ 完成 `7ba11ac` |
+| S2 | patch `methods-wallpaper.ts`（抽出 `uploadWallpaper` + 新增 `loadWallpaperFromSource`） | `git diff` 只有该文件；`loadWallpaper('...')` 行为不变（可用 data-URL 图片手测） | ✅ 完成 `cba3ea5` |
+| S3 | `renderer-host.js`：构造 + dpr + resize + dispose | 控制台打印 19 个 program、`gl.RENDERER`、`fboW/H`；dispose 后无 rAF | ✅ 完成 `23c5d23` |
+| S4 | `test-pattern.js` + 注入静态图案 | 画面出现图案（无玻璃）；4 个角标颜色位置正确 | ✅ 完成 `52810d9` |
+| S5 | `p0-elements.js` + 单个玻璃（A1 壁纸采样） | 玻璃内部出现图案的弯折/放大 | ✅ 完成 `3537e43` |
+| S6 | 加 3 个非玻璃元素 + 切到 A2 场景采样 | 玻璃内能看到`p0-bar-top` 的弯折 | ✅ 完成 `70cdb8a` |
+| S7 | 指针按压 | `pressProgress` 0→1，玻璃轻微放大 + 白色光晕 | ✅ 完成 `6d7eccf` |
+| S8 | 泄漏检测 + 验收记录 | 见 §9 的 8 条全过 | ✅ 完成 `7e90bb4`（另修复上游 `dummyTex` 未释放） |
+
+> 执行结果与证据：`07-p0-acceptance-record.md`。S8 期间发现并修补了上游 `dispose()` 漏删 `dummyTex`（`vendor/VENDOR.md` §3.2）。
 
 ---
 
@@ -455,10 +459,11 @@ gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 
 ### 9.3 必须留下的验收产物
 
-- 4 张截图：无玻璃 / A1 壁纸采样 / A2 场景采样 / 按压中
+- 4 张截图：无玻璃 / A1 壁纸采样 / A2 场景采样 / 按压中（已落盘 `migration-docs/qa/01–04`）
 - 1 段 5 s 录屏（图案动画 + 玻璃同步变化）
-- 1 份控制台日志：`gl.RENDERER`、`MAX_TEXTURE_IMAGE_UNITS`、`MAX_TEXTURE_SIZE`、19 program 编译结果、`frameMs` 分布
-- 1 份泄漏检测输出：create/delete 计数表
+  - **实际状态：未完成。** 当前浏览器自动化工具链无法产出视频文件；已用"5 秒 × 逐秒的玻璃像素/相位/版本采样 + 多相位截图"替代（`07` §8.4）。若必须视频，需人工在桌面录制。
+- 1 份控制台日志：`gl.RENDERER`、`MAX_TEXTURE_IMAGE_UNITS`、`MAX_TEXTURE_SIZE`、19 program 编译结果、`frameMs` 分布（关键行已摘录进 `07` §2）
+- 1 份泄漏检测输出：create/delete 计数表（`07` §8）
 
 ---
 
@@ -478,30 +483,39 @@ gl.bindFramebuffer(gl.FRAMEBUFFER, null)
 
 ---
 
-## 11. 尚未确认的问题
+## 11. 尚未确认的问题（第四轮清理后）
+
+仅保留 P0 结束时**确实未验证**的项；已解决的项移至下方 §11.1 归档，不删除历史记录。
 
 | 编号 | 问题 | 影响 | 何时确认 |
 |---|---|---|---|
-| U-1 | 目标机型 `MAX_TEXTURE_IMAGE_UNITS` 实际值 | 决定是否要裁剪 sampler | S3 |
-| U-2 | Vite 7 对 vendor `.ts` 的转译细节（`declare module` 增强是否产生警告） | S1 可行性 | S1 |
-| U-3 | 512² canvas 的 `texImage2D` 单次耗时 | 决定动画背景可用频率 | S4 |
-| U-4 | `coverUv` 在 stage 非 1:1 时的裁切幅度是否符合预期 | 图案构图 | S4 |
-| U-5 | `readPixels` 仅作辅助：需固定绑定的 FBO、读取时机与 Y 翻转（`fboH - 1 - cy`），且最终场景落在 fboA/fboB 不确定 | 不影响验收（主证据为画面/截图/调用栈） | S5 |
-| U-6 | iOS Safari 上 `highp` + 15 sampler 的实际链接结果 | P0 真机结论 | S6 |
-| U-7 | `loadWallpaperFromSource` patch 的精确 diff（需 S2 落地后才能定稿） | VENDOR.md 内容 | S2 |
-| U-8 | 上游 `worklog.md` 是否记录了与纹理注入相关的已知坑 | 可能省一次踩坑 | S1 前通读 |
+| U-6 | iOS Safari 上 `highp` + 15 sampler 的实际链接结果；`backdrop-filter` 与 WebGL 同层混排表现 | P0 仅在 Chromium/Windows 验证，iOS 全链路未测 | P1 真机阶段 |
+| U-9 | 真机触摸（非合成 `PointerEvent`） | P0 用 `pointerType:'touch'` 的合成事件验证；真实触摸屏/滚动竞争未测 | P1 真机阶段 |
+
+### 11.1 已解决 / 已归档（勿再当作待确认项）
+
+| 编号 | 原问题 | 结论 | 证据 |
+|---|---|---|---|
+| U-1 | `MAX_TEXTURE_IMAGE_UNITS` | 实测 **16**，无需裁剪 sampler | `07` §2 |
+| U-2 | Vite 7 对 vendor `.ts` 的转译 | 正常；`npm run build` 成功，仅 `'use client'` 指令被忽略的提示 | `07` §2、本文件 §12 |
+| U-3 | 512² Canvas `texImage2D` 耗时 | 2 Hz 更新下无卡顿；未单独计时（暂按可接受处理） | `07` §4 |
+| U-4 | `coverUv` 裁切/方向 | 按 stage 宽高比生成图案后近似 1:1，四角标方向正确 | `07` §4 |
+| U-5 | `readPixels` 时机/FBO/坐标 | 已降级为辅助证据；`readPixels` 需显式绑 FBO、`fboH-1-cy`、且带同步开销，不纳入验收 | 本文件 §9.2 |
+| U-7 | `loadWallpaperFromSource` patch 的 diff | 已定稿，`VENDOR-PATCH-S2.diff`（138 行），vendor 与上游仅 2 文件差异 | `vendor/VENDOR.md` §3.1 |
+| U-8 | 上游 `worklog.md` 已知问题 | 已通读；记录 blur 缓存上限 64/LRU 池、每帧 1 次 miss 限流、`useBlurCache`、`readPixels` 慢等 | `vendor/VENDOR.md` §4 |
 
 ---
 
-## 12. 是否具备开始 P0 的条件
+## 12. P0 实际验收结论（原「是否具备开始 P0 的条件」）
 
-**具备。** 依据：
+**P0 已通过。** 结论与依据（详细证据见 `07-p0-acceptance-record.md`）：
 
-1. **调用链已闭合**：构造 → dpr → resize → 注入纹理 → setElements → 按压 → dispose，每一步都有源码行号支撑，无"按名字推测"的 API。
-2. **宿主依赖已收敛到 3 项**（dpr / resize / 纹理注入），其余 15 项渲染器字段都有安全默认值（§2.3）。
-3. **纹理注入方案已定**（M2：抽出上传函数 + 新增 `loadWallpaperFromSource`），且 10 项必须更新的状态已列全（§3.1），旧纹理释放、版本递增、缓存清理、重绘请求都有明确依据。
-4. **最小配置已确定**：`kind:'button'` 是按压交互的硬条件；`tintColor`/`surfaceColor` 是**无保护解引用**，必须提供（§4.2）。
-5. **验收可量化**：8 条标准都有 DevTools / 源码调用栈 / 数值读回的具体方法（§9），不依赖"看起来像"。
-6. **无业务耦合**：只新增 1 条路由（3 行），不改现有页面/组件/样式。
+1. **原版 Renderer 已脱离 React 独立运行**：`new LiquidGlassRenderer` 直接可用，19/19 Program 链接成功，WebGL 1.0、`MAX_TEXTURE_IMAGE_UNITS=16`。
+2. **A1 通过**：注入离屏 Canvas 纹理后玻璃产生折射；`refractionAmount` 改变时边带像素随之变化。
+3. **A2 通过**：玻璃采样 renderer 自绘的 plain-rect/text 场景 FBO；场景条改色后玻璃像素同步变化（amber → magenta → amber）。
+4. **交互通过**：鼠标与合成 touch 的 `pressProgress` 均达 ~1 并回落；拖拽坐标正确；无重复监听。
+5. **销毁通过**：单次生命周期 texture 49/49、FBO 39/39、Program 20/20、Buffer 1/1；5 轮路由往返累计 152/152 等；空闲 `requestAnimationFrame` 0 次。
+6. **已知限制**：5 秒"录屏"未能产出视频文件，以 5 秒逐秒像素/相位/版本采样 + 4 张截图替代（见 `07` §8.4 与 `qa/`）。
+7. **遗留未解**：iOS Safari 与真机触摸未验证；AGPL 评估未决；上游 `backdropBlurCache` 不随场景变化自动失效（需 adapter 显式清理）。
 
-**唯一需要并行推进的事**：AGPL 评估（不阻塞 P0，但阻塞 P2 之后的正式集成）。
+> 原「启动条件」的 6 条门槛（调用链闭合 / 宿主依赖收敛 / 纹理注入方案 / 最小配置 / 验收可量化 / 无业务耦合）在 S0 时用于评审，现已被上述实测结果替代，原始方案正文（§1–§10）保持不动作为历史依据。

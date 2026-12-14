@@ -31,6 +31,11 @@
 | R-18 | 目标项目**无测试、无类型** | S3 | 回归只能靠肉眼 |
 | R-19 | iOS Safari 的 `backdrop-filter` + canvas 混排 | S3 | 可能出现合成层 bug |
 | R-20 | 每帧/每次滚动截图 → 卡顿 | S2 | 方案必须避免 |
+| **R-21** | **场景模糊缓存不随场景内容变化失效**（P0 实测） | **S2** | 玻璃显示旧的模糊背景，直到手动清缓存 |
+| **R-22** | **真机触摸未验证**（P0 仅为合成 PointerEvent） | S3 | 真实触摸/滚动竞争可能吞手势或误触 |
+| **R-23** | **iOS Safari 全链路未验证**（WebGL1 + highp + 15 sampler + `dvh`/安全区） | **S2** | 仅在最坏情况下才暴露的链接/布局问题 |
+
+> **第四轮更新（2026-12-14）**：新增 R-21（P0 实测发现）、R-22、R-23；R-19 仍为"未验证"，不因 P0 通过而视为已解决。
 
 ---
 
@@ -344,9 +349,55 @@
 **对策**：
 1. 截图**只在路由进入 / 尺寸变化 / 主题切换**时执行
 2. 滚动时不重新截图（背景是"冻结的"，这在视觉上可接受，因为玻璃本身是模糊的）
-3. 目标形态 T2 完全不截图
+3. 目标形态 C（WebGL 自绘场景）完全不截图
 
 **验证**：Performance 面板确认滚动期间无 `toDataURL/Image` 相关长任务。
+
+---
+
+### R-21 · 场景模糊缓存不随场景内容失效（S2，P0 实测）
+
+**证据**：
+- 非独立玻璃（`independentBackdrop:false`）且 `blurRadius >= 0.5` 时，`resolveBackdropTex()` 走场景模糊分支，缓存 key 为 `scene_<elementId>_<qRadius>`（`src/liquid-glass/vendor/renderer/methods-render-glass-backdrop.ts:394-430`），**key 不含场景内容版本**；
+- `setElements()` 只按元素签名/`elFboCache` 处理脏标记（`methods-elements.ts:207-215`），**不会**清 `backdropBlurCache`；
+- P0 S6 实测：暂停动画后把场景条 `p0-bar-top` 改为 magenta，玻璃内像素仍为 amber；调用 `clearBackdropBlurCache()` + `requestRender()` 后才变为 magenta（`07` §6）。
+
+**影响**：任何"场景自绘内容变化 + 玻璃 blur>0"的组合都会显示旧背景，表现为"改了颜色/文字却不变"，且很难与 shader 问题区分。
+
+**对策**：
+1. Vue Adapter 在场景内容变化后调用 `renderer.clearBackdropBlurCache()`，再 `requestRender()`；
+2. 对持续动画的场景（滚动、进度条）设 `renderer.useBlurCache = false`；
+3. 独立玻璃（`independentBackdrop:true`）不受影响：其 `wallpaper_*` 缓存在 `loadWallpaperFromSource()` 内已被清除；
+4. `isBottomTabIndicator` / `isToggleKnob` 被 `shouldUseSeparableBlur()` 硬排除（`methods-render-glass-backdrop.ts:49`），永不进入该缓存。
+
+**验证**：P1 接入底栏后用"改场景色 → 看玻璃是否即时更新"复测；`07` §6 已有可复用的探针方法。
+
+---
+
+### R-22 · 真机触摸未验证（S3）
+
+**证据**：P0 的触摸验证使用 `new PointerEvent('pointerdown', {pointerType:'touch'})` 合成事件（`07` §7），未在真实触摸屏上运行；当前项目全局未使用 `touch-action`（`02` §6.5），仅 lab 页的 canvas 设置了 `touch-action:none`。
+
+**影响**：真机上可能出现：滚动与按压竞争、`pointercancel` 频繁触发、iOS 上 300ms 点击延迟/双击缩放干扰、按下后拖动页面导致 press 状态卡住。
+
+**对策（P1 前）**：在真机（Android Chrome + iOS Safari）验证：底栏点击、页面滚动、按压反馈三者互不干扰；需要时在底栏区域加 `touch-action: manipulation`，在 canvas 区域加 `touch-action: none`。
+
+**验证**：P1 Gate 增加真机触摸项，不得以合成事件替代。
+
+---
+
+### R-23 · iOS Safari 全链路未验证（S2）
+
+**证据**：P0 仅在 Windows Chromium（ANGLE/NVIDIA）上验证：`WebGL 1.0`、`MAX_TEXTURE_IMAGE_UNITS=16`、19/19 Program 链接（`07` §2）。iOS Safari 的 WebGL1 实现、`highp` 支持、sampler 上限、`dvh`、安全区、`backdrop-filter` 合成均未实测（与 R-19 相关但范围更大）。
+
+**影响**：可能出现 program 链接失败、玻璃发黑、底栏高度/安全区错位、canvas 与 DOM 合成层闪烁。
+
+**对策（不假装已解决）**：
+1. 在 iOS Safari 上跑 `06` §9 的 8 条验收（至少 A1 + 按压 + dispose）；
+2. `host.inspect()` 打印 `MAX_TEXTURE_IMAGE_UNITS` 与链接结果，<16 时启用 sampler 裁剪方案；
+3. 底栏 canvas 的高度/安全区必须实测（`getBoundingClientRect` / `getComputedStyle(paddingBottom)`），不要写死。
+
+**验证**：P1 真机 Gate；未通过前不得宣称 iOS 可用。
 
 ---
 
@@ -372,6 +423,9 @@
 | V-16 | fixed canvas 与 460px 容器的像素对齐 | 03 | P1 截图 | P1 |
 | V-17 | Canvas2D 渐变与 CSS 渐变的色差 | 03 | P2 截图 | P2 |
 | V-18 | AGPL 义务的实际范围（整合方式 + 分发方式 + 网络服务） | 03 | 法务书面评估 | **P2 前**（不阻塞 P0） |
+| V-19 | 底栏 canvas 的覆盖范围与按压溢出（指示器 78px vs 栏高 66px） | 08 | P1 浏览器截图 | P1 |
+| V-20 | 真机触摸能否复用 P0 合成事件结论（R-22） | 08 | Android/iOS 真机 | P1 |
+| V-21 | iOS Safari 的 WebGL1/sampler/安全区（R-23） | 08 | iOS 真机 | P1 |
 
 ---
 

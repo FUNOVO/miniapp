@@ -10,6 +10,11 @@
 > ③ 许可证结论由"必须 AGPL"改为"需按实际整合方式、分发方式与网络服务方式评估"，见 `05` R-01。
 > 第一轮的源码分析（`01` / `02` / `04`）未作删改。
 
+> **第三/四轮更新（2026-12-14）**：
+> - **P0 已完成并验收通过**，实施记录见 `07-p0-acceptance-record.md`；本文 §7 的 P0 阶段已标记完成。
+> - 新增 Vue Adapter 硬性约束：**场景内容变化时必须显式处理 `backdropBlurCache` 失效**（见 §3.1 第 9 条），这是 P0 实测发现的上游行为。
+> - P1（底部导航玻璃化）的前置检查与元素配置见 `08-p1-tabbar-implementation-plan.md`；P1–P4 的原有规划保持不变。
+
 ---
 
 ## 0. 一句话方案
@@ -115,7 +120,7 @@ miniapp/
 | prop 同步 | 11 个 `useEffect` | 1 个 `watchEffect` + 11 个 `watch` | 无 |
 | 调试覆盖层 | 6 个组件 + rAF 循环 | **不移植**；需要时单独做 | 无 |
 
-### 3.1 生命周期契约（Vue 侧必须先满足的 8 条）
+### 3.1 生命周期契约（Vue 侧必须先满足的 9 条）
 
 1. `canvas` 与 `container` 必须在 `onMounted` 后可见（有非零尺寸），否则 `resize(0,0)` 会创建 0×0 FBO
 2. `renderer.dpr` 必须在**首次** `resize()` 前赋值（`resize` 只在 `dpr<=0` 时写默认值，`methods-wallpaper.ts:271-276`）
@@ -123,8 +128,14 @@ miniapp/
 4. `setElements` 之后**不需要**额外调用 `setInteractiveValue`——`setButtons` 新建的 `ElementState` 里 `interactiveValue` 为 0（`methods-elements.ts:175`），但 `pressProgress` 是独立字段；只有 toggle / slider / tab 这类确实需要同步交互目标值的元素才调用 `setInteractiveValue`（P0 的按压按钮不需要）。
 5. 元素 `id` 必须**跨帧稳定**（`buttonStates` / `elFboCache` / `fgTextures` 都以 id 为键）
 6. 删除元素 = 从数组移除（渲染器会清 `buttonStates`/`fgTextures`/`elFboCache`），**不要**保留 id 复用给不同元素
-7. `unmount` 必须调用 `dispose()`（156 行，释放约 20 类 FBO/program/texture）
+7. `unmount` 必须调用 `dispose()`（156 行，释放约 20 类 FBO/program/texture；S8 起含 `dummyTex`）
 8. 同一页面只允许**一个** `LiquidGlassSurface`（单 canvas 模型，`01` §0）
+9. **场景内容变化必须显式处理 `backdropBlurCache` 失效**（P0 实测，`07` §6「P0 发现的缓存语义」）：
+   - 非独立（`independentBackdrop:false`）且 `blurRadius >= 0.5` 的玻璃走场景模糊缓存，key 为 `scene_<id>_<radius>`，**不包含场景内容版本**（`methods-render-glass-backdrop.ts:394-430`）；
+   - `setElements()` 改变非玻璃元素（颜色/文字/几何）后，缓存不会自动失效 → 玻璃仍显示旧背景；
+   - Adapter 必须在场景变更后调用 `renderer.clearBackdropBlurCache()`，再 `requestRender()`；或对持续变化的场景设 `useBlurCache=false`；
+   - 独立（`independentBackdrop:true`）玻璃走 `wallpaper_<radius>` 缓存，只在纹理替换 / resize 时失效（`loadWallpaperFromSource` 内部已清）。
+   - 反例：`isBottomTabIndicator`、`isToggleKnob` 被 `shouldUseSeparableBlur()` 硬排除（`methods-render-glass-backdrop.ts:49`），永远走内联模糊，不涉及该缓存。
 
 ---
 
@@ -294,19 +305,20 @@ export function useGlass() { return inject(GLASS_KEY, null) }
 
 ## 7. 渐进式迁移阶段
 
-### P0 · 独立运行验证（0.5–1 天，详见 `06-p0-validation-plan.md`）
+### P0 · 独立运行验证（✅ 已完成，2026-12-14）
 
 > P0 的唯一目标：证明原版 Renderer 能脱离 React，在现有 Vue 3 + Vite 项目中独立初始化、运行、绘制、销毁。
 > **不涉及**业务页面、底栏、按钮/弹窗组件、DOM 截图、座位图迁移。
+> **实际结果：全部通过。** 验收记录与证据见 `07-p0-acceptance-record.md`；QA 截图在 `migration-docs/qa/`。
 
-| 步骤 | 内容 | 验收 |
+| 步骤 | 内容 | 结果 |
 |---|---|---|
-| 1 | 复制 `vendor/`（renderer + shaders + LICENSE + VENDOR.md） | `npm run dev` 不报错 |
-| 2 | patch `methods-wallpaper.ts`：抽出 `uploadWallpaper` + 新增 `loadWallpaperFromSource` | `git diff` 仅此一文件；`loadWallpaper(url)` 行为不变 |
-| 3 | 新建 `/liquid-glass-lab` 路由（`hideTab`）+ 空 canvas + `renderer-host.js` | 打印 19 个 program、`gl.RENDERER`、`fboW/H` |
-| 4 | `test-pattern.js` 离屏图案（色块/网格/文字/四角标）→ 注入纹理 | 图案可见、四角标方向正确 |
-| 5 | 1 个玻璃 `button`（A1 壁纸采样）+ 3 个非玻璃元素（A2 场景采样） | 玻璃内出现弯折；A2 能看到自绘色条被折射 |
-| 6 | 指针按压 + 切换采样路径 + 泄漏检测 | 8 条验收全过（`06` §9） |
+| 1 | 复制 `vendor/`（renderer + shaders + LICENSE + VENDOR.md） | ✅ 65 文件，与上游逐字节一致 |
+| 2 | patch `methods-wallpaper.ts`：抽出 `uploadWallpaper` + 新增 `loadWallpaperFromSource` | ✅ 仅 1 文件 diff（+S8 dispose 补丁） |
+| 3 | 新建 `/liquid-glass-lab` 路由（`hideTab`）+ 空 canvas + `renderer-host.js` | ✅ 19/19 Program，WebGL 1.0，16 个纹理单元 |
+| 4 | `test-pattern.js` 离屏图案（色块/网格/文字/四角标）→ 注入纹理 | ✅ 方向正确、不透明、2 Hz 更新生效 |
+| 5 | 1 个玻璃 `button`（A1 壁纸采样）+ 3 个非玻璃元素（A2 场景采样） | ✅ A1/A2 均通过，场景改色可传播进玻璃 |
+| 6 | 指针按压 + 切换采样路径 + 泄漏检测 | ✅ 8 条验收全过（`07` §9） |
 
 **P0 失败判据**：shader 链接失败（sampler 超限）、`GL_INVALID_OPERATION`、WebGL1 不可用 → 立即触发 `05` R-02/R-05 的降级决策。
 
