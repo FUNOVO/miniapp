@@ -2,13 +2,36 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { createRendererHost } from '../adapter/renderer-host.js'
 
-const emit = defineEmits(['ready', 'disposed', 'error'])
+const emit = defineEmits(['ready', 'disposed', 'error', 'pointer'])
 
 const stageRef = ref(null)
 const canvasRef = ref(null)
 
 let host = null
 let ro = null
+
+function localPos(e) {
+  const canvas = canvasRef.value
+  const rect = canvas.getBoundingClientRect()
+  // CSS pixels relative to the canvas top-left (NOT multiplied by dpr) —
+  // this is the coordinate space renderer.setPressed expects.
+  return { x: e.clientX - rect.left, y: e.clientY - rect.top }
+}
+
+function onPointerDown(e) {
+  const { x, y } = localPos(e)
+  emit('pointer', { type: 'down', x, y, pointerId: e.pointerId, pointerType: e.pointerType })
+}
+
+function onPointerMove(e) {
+  const { x, y } = localPos(e)
+  emit('pointer', { type: 'move', x, y, pointerId: e.pointerId, pointerType: e.pointerType })
+}
+
+function onPointerEnd(e) {
+  const { x, y } = localPos(e)
+  emit('pointer', { type: e.type === 'pointerup' ? 'up' : e.type === 'pointercancel' ? 'cancel' : 'leave', x, y, pointerId: e.pointerId, pointerType: e.pointerType })
+}
 
 onMounted(() => {
   try {
@@ -48,7 +71,15 @@ defineExpose({
 
 <template>
   <div ref="stageRef" class="lg-stage">
-    <canvas ref="canvasRef" class="lg-canvas" />
+    <canvas
+      ref="canvasRef"
+      class="lg-canvas"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerEnd"
+      @pointercancel="onPointerEnd"
+      @pointerleave="onPointerEnd"
+    />
   </div>
 </template>
 

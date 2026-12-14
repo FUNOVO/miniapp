@@ -16,10 +16,12 @@ const disposedState = ref(null)
 const paused = ref(false)
 const phase = ref(0)
 const mode = ref('A1')
+const pressInfo = ref({ pressed: false, pressure: 0 })
 
 let host = null
 let pattern = null
 let timer = null
+let activePointerId = null
 
 const TICK_MS = 500 // 2 Hz
 
@@ -60,6 +62,50 @@ function tick() {
   // requestRender() internally — do NOT call requestRender() again.
   host.renderer.loadWallpaperFromSource(pattern.canvas)
   wallpaperInfo.value = readWallpaperInfo()
+  syncPress()
+}
+
+function syncPress() {
+  if (!host) return
+  const st = host.renderer.buttonStates.get(P0_GLASS_ID)
+  if (!st) return
+  pressInfo.value = { pressed: pressInfo.value.pressed, pressure: st.pressProgress }
+}
+
+function hitGlass(x, y) {
+  const r = host && host.renderer
+  const el = r && r.buttonConfigs.find((e) => e.id === P0_GLASS_ID)
+  if (!el) return false
+  const rect = el.rect
+  return x >= rect.x && x <= rect.x + rect.w && y >= rect.y && y <= rect.y + rect.h
+}
+
+function onPointer(evt) {
+  if (!host) return
+  const r = host.renderer
+  const st = r.buttonStates.get(P0_GLASS_ID)
+  if (!st) return
+
+  if (evt.type === 'down') {
+    if (!hitGlass(evt.x, evt.y)) return
+    activePointerId = evt.pointerId
+    // Coordinates are canvas CSS px (top-left origin), NOT scaled by dpr.
+    r.setPressed(P0_GLASS_ID, true, { x: evt.x, y: evt.y })
+    pressInfo.value = { pressed: true, pressure: st.pressProgress }
+    return
+  }
+
+  if (evt.type === 'move') {
+    if (activePointerId === null || evt.pointerId !== activePointerId) return
+    r.setDragPosition(P0_GLASS_ID, { x: evt.x, y: evt.y })
+    return
+  }
+
+  // up / cancel / leave
+  if (activePointerId === null) return
+  activePointerId = null
+  r.setPressed(P0_GLASS_ID, false)
+  pressInfo.value = { pressed: false, pressure: st.pressProgress }
 }
 
 function onReady(h) {
@@ -113,6 +159,7 @@ onBeforeUnmount(() => {
     clearInterval(timer)
     timer = null
   }
+  activePointerId = null
   delete window.__glassLab
   host = null
   pattern = null
@@ -124,7 +171,7 @@ onBeforeUnmount(() => {
     <TopBar title="Liquid Glass Lab" sub="P0 独立运行验证" back />
 
     <div class="lab-body">
-      <GlassLabCanvas @ready="onReady" @disposed="onDisposed" @error="onError" />
+      <GlassLabCanvas @ready="onReady" @disposed="onDisposed" @error="onError" @pointer="onPointer" />
 
       <p v-if="lastError" class="lab-error">{{ lastError }}</p>
 
@@ -160,6 +207,8 @@ onBeforeUnmount(() => {
           <dt>wallpaperSize</dt><dd>{{ wallpaperInfo.size.join(' × ') }}</dd>
           <dt>wallpaperVersion</dt><dd>{{ wallpaperInfo.version }}</dd>
           <dt>phase</dt><dd>{{ wallpaperInfo.phase }}</dd>
+          <dt>按压</dt>
+          <dd>{{ pressInfo.pressed ? '按下中' : '未按下' }}（pressProgress: {{ pressInfo.pressure.toFixed(3) }}）</dd>
         </dl>
       </section>
     </div>
