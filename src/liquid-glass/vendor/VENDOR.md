@@ -1,0 +1,78 @@
+# VENDOR — 上游 liquid-glass-webgl 源码副本说明
+
+本目录存放从上游项目复制的 WebGL 渲染器源码，用于 P0 独立运行验证与后续移植。
+
+## 1. 来源
+
+| 项 | 值 |
+|---|---|
+| 上游仓库 | <https://github.com/martin65536/liquid-glass-webgl> |
+| 获取方式 | GitHub 仓库 zip 快照（`liquid-glass-webgl-main.zip`，文件时间戳 `2026-10-09 00:24`） |
+| 压缩包 SHA-256 | `fcfd5c3e7cde8962cdcc68c4b3addd8bc7ca97dae87c290b54e13218bddd48bc` |
+| 压缩包注释记录的提交哈希 | `0b90f9fc1cea8c7e59825f9aff1cbb96674b5b80`（40 位十六进制，推断为下载时的 `main` HEAD；**无 `.git` 元数据，未能独立验证**） |
+| 上游 worklog 提到的远端 `origin/main` tip | `8c2f315`（来自 `worklog.md:32`，是集成当时的记录，与上面的 zip 注释哈希不保证相同） |
+| 许可证 | AGPL-3.0（见同目录 `LICENSE`，必须随源码保留） |
+
+> 说明：zip 快照不含 `.git` 与两个 submodule（`AndroidLiquidGlass`、`Kyant-shapes` 为空目录）。本目录只复制 WebGL 渲染所需文件，不含 Kotlin 参考实现。
+
+## 2. 复制范围
+
+| 上游路径 | 目标路径 | 文件数 | 行数 | 说明 |
+|---|---|---|---|---|
+| `src/components/liquid-glass/renderer/` | `vendor/renderer/` | 52 | 12 797 | 含 `index.ts`、22 个 methods 包（全部通过 `Object.assign` 合并到原型）、types、spring、velocity-tracker、gl-utils、perf-monitor、continuous-*、inner-shadow-*、stroke-mask 等 |
+| `src/components/liquid-glass/shaders/` | `vendor/shaders/` | 12 | 3 252 | GLSL 字符串与生成器（WebGL1 / GLSL ES 1.00） |
+| `LICENSE` | `vendor/LICENSE` | 1 | 651 | AGPL-3.0 原文 |
+
+合计 **65 个文件**（52 + 12 + 1）。S1 复制后已用 `diff -r` 与上游逐字节比对，结果一致。
+
+**未复制**（不属于 P0 运行时）：`context/`、`context.tsx`、`catalog/`、`catalog.tsx`、`perf-monitor-overlay*`、`*-debug-overlay*`、`settings-import-export.tsx`、`text-glass-advanced-panel.tsx`、`shapes/`、`text-sdf.ts`、`src/app/**`、`src/components/ui/**`、`prisma/`、`examples/`、截图等。
+
+> 上游 `renderer/` 中通过 `Object.assign` 合并的方法模块**全部包含**（`index.ts:1130-1151` 导入的 22 个 `xxxMethods` 记录 + `methods-render-glass-element-pass-{context,indicator,toggle}.ts` 等被间接引用的文件），未做筛选。
+
+## 3. 本地修改记录
+
+> 原则：除下表列出的补丁外，`vendor/` 内容与上游逐字节一致。**不把修改过的文件伪装成未修改的上游源码**；每处修改在此登记，并可在 `git log -p -- src/liquid-glass/vendor` 中追溯。
+
+| 阶段 | 文件 | 修改内容 | 上游依据 |
+|---|---|---|---|
+| S1 | — | 无修改（与上游 `diff -r` 一致） | — |
+| S2 | `renderer/methods-wallpaper.ts` | 见 §3.1（M2 补丁：抽出 `uploadWallpaper()` + 新增 `loadWallpaperFromSource()`） | `methods-wallpaper.ts:29-66` 原 `loadWallpaper` 实现 |
+
+### 3.1 S2 补丁（M2：纹理注入）
+
+- 保持 `loadWallpaper(src: string): Promise<void>` 的外部语义不变（`new Image()` + `onload/onerror` 后走上传）。
+- 将原 `:38-66` 的上传与状态更新逻辑原样搬入模块级函数 `uploadWallpaper(r, source, w, h)`：
+  - 释放旧 `wallpaperTexture`（`gl.deleteTexture`）
+  - `pixelStorei(UNPACK_FLIP_Y_WEBGL, false)`
+  - `texImage2D(TEXTURE_2D, 0, RGBA, RGBA, UNSIGNED_BYTE, source)`（6 参数重载，接受 Canvas/ImageBitmap/ImageData）
+  - POT → `generateMipmap` + `LINEAR_MIPMAP_LINEAR`；NPOT → `LINEAR`
+  - `MAG=LINEAR`、`WRAP_S/T=CLAMP_TO_EDGE`
+  - `wallpaperTexture` / `wallpaperSize` / `wallpaperReady = true`
+  - `clearBackdropBlurCache()`
+  - `wallpaperVersion++`
+  - `markAllDirty()`
+  - `requestRender()`
+- 新增 `loadWallpaperFromSource(source: TexImageSource, w?: number, h?: number): void`：
+  - 同步、无 Promise；先校验有效宽高（`width > 0 && height > 0`），不合法则抛 `Error` 且不触碰任何现有状态
+  - 尺寸优先级：显式 `w/h` → `source.width/height` → `source.naturalWidth/Height`
+  - 之后走同一 `uploadWallpaper()`（内部已调用 `requestRender()`，调用方不得重复调用）
+- 详细 diff 存放在 `vendor/VENDOR-PATCH-S2.diff`（由 `git diff` 生成，仅包含该方法文件）。
+
+## 4. 上游已知问题（来自 `worklog.md` 阅读结论）
+
+S1 阶段通读 `worklog.md`（418 行）后，与纹理 / FBO / Shader 相关的已知记录：
+
+1. **模糊缓存容量与 LRU**：`backdropBlurCacheMax = 64`（`renderer/index.ts` 字段）；独立路径 key 为 `wallpaper_<qRadius>_<type>`，场景路径为 `scene_<id>_<qRadius>_<type>`；半径按 CSS px 量化到 0.1，**不含 dpr**；超出上限按 Map 插入顺序淘汰并回收到 FBO 池（`methods-fbo.ts` 的 `evictBackdropBlurCacheIfNeeded` / `acquireCacheFBO` / `releaseCacheFBO`）。
+2. **每帧 blur cache miss 限流**：`blurCacheMissesPerFrame = 1`；缓存开启时，一帧内超出预算的 miss 退回 `didBlur=false`（渐进填缓存）；缓存关闭（`useBlurCache=false`）时该限流不再生效（否则会丢 blur）。
+3. **`useBlurCache` 切换**：关闭时 `clearBackdropBlurCache()` + `markAllDirty()`；上游 benchmark 时强制关闭。
+4. **`readPixels` 很慢**：worklog 记录 SwiftShader 下 64×64 回读 14–228 ms；仅用于 debug overlay 的 snapshot，且受 `showBlurCachePreview` 开关控制。P0 不启用这些 overlay。
+5. **场景缓存 key 曾误含 dpr**（已修复）：现两条路径统一用 CSS px 半径量化。
+6. **HMR / 多实例**：`worklog.md` 中未发现与 `loadWallpaper` 注入非 URL 纹理相关的既有实现；上游只有 `loadWallpaper(string)` 一条路径。
+
+## 5. 后续同步方式
+
+1. 取上游新版本（zip 或 `git clone https://github.com/martin65536/liquid-glass-webgl`），记录新的 commit / 压缩包哈希到本文件 §1。
+2. 用 `diff -r <上游>/src/components/liquid-glass/renderer vendor/renderer` 与 `shaders` 对比，确认除 §3 记录的补丁外无其他差异。
+3. 若上游修改了 `methods-wallpaper.ts`：先还原为上游新版，再按 §3.1 重新应用 M2 补丁（`VENDOR-PATCH-S2.diff` 为参考），确保 `loadWallpaper` 行为不变、`loadWallpaperFromSource` 保留宽高校验与职责边界。
+4. 重跑 P0 验收门（`migration-docs/06-p0-validation-plan.md` §9）后再进入下一阶段。
+5. 任何新增本地补丁都必须先登记到本文件 §3，不得静默修改。
