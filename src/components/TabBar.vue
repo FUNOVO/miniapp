@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import GlassTabBarCanvas from '../liquid-glass/components/GlassTabBarCanvas.vue'
@@ -11,6 +11,11 @@ const tabs = [
   { name: 'book', to: '/book', label: '选座', icon: 'seat' },
   { name: 'mine', to: '/mine', label: '我的', icon: 'user' },
 ]
+
+// Route name → tab index. This is the ONLY thing TabBar computes for glass
+// sync; it never touches the renderer (see migration-docs/09 §9.1).
+const TAB_INDEX = { home: 0, book: 1, mine: 2 }
+const selectedIndex = computed(() => TAB_INDEX[route.name] ?? 0)
 
 // P1-1 rollback switch: set to false to restore the original CSS tab bar
 // (no glass canvas, original padding/background/backdrop-filter).
@@ -78,7 +83,12 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <GlassTabBarCanvas v-if="glassEnabled && layout" :layout="layout" @error="onGlassError" />
+    <GlassTabBarCanvas
+      v-if="glassEnabled && layout"
+      :layout="layout"
+      :selected-index="selectedIndex"
+      @error="onGlassError"
+    />
   </Teleport>
 
   <nav ref="navEl" class="tabbar" :class="{ 'tabbar--glass': glassEnabled }">

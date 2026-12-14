@@ -173,11 +173,14 @@ export function createBackgroundTexture(cssW, cssH, dpr) {
  */
 export function useGlassTabBar(canvasRef, getLayout, options = {}) {
   const { onError } = options
+  const getSelectedIndex =
+    typeof options.selectedIndex === 'function' ? options.selectedIndex : () => 0
   const ready = ref(false)
   let host = null
   let lastLayoutKey = ''
   let failed = false
   let lostHandler = null
+  let syncedIndex = null
 
   function detachContextLost() {
     const canvas = canvasRef.value
@@ -224,6 +227,30 @@ export function useGlassTabBar(canvasRef, getLayout, options = {}) {
       // Ignore: fallback must not depend on context teardown succeeding.
     }
     if (typeof onError === 'function') onError(err, phase)
+  }
+
+  function resolveSelectedIndex() {
+    const raw = Number(getSelectedIndex())
+    if (!Number.isFinite(raw)) return 0
+    return Math.max(0, Math.min(TABS_COUNT - 1, Math.trunc(raw)))
+  }
+
+  /**
+   * Route → renderer sync. Called after setElements (first time) and whenever
+   * the selectedIndex prop changes. Never called when failed / host missing.
+   * The first call only CREATES the toggle state at the real index
+   * (ensureToggleState initialFraction), so it does not animate 0 → index.
+   */
+  function syncSelectedIndex() {
+    if (failed || !host) return
+    const index = resolveSelectedIndex()
+    if (syncedIndex === index) return
+    syncedIndex = index
+    try {
+      host.renderer.setTabSelected(TABBAR_GROUP_ID, index, TABS_COUNT)
+    } catch (err) {
+      fail(err, 'route-sync')
+    }
   }
 
   function layoutKey(layout) {
@@ -278,6 +305,10 @@ export function useGlassTabBar(canvasRef, getLayout, options = {}) {
       // (P0 finding). Safe to clear here; it is cheap for two static elements.
       host.renderer.clearBackdropBlurCache()
 
+      // First route sync: AFTER setElements, BEFORE the renderer's first rAF
+      // draws. Uses the CURRENT index (never a hard-coded 0).
+      syncSelectedIndex()
+
       lastLayoutKey = key
       ready.value = true
 
@@ -299,6 +330,8 @@ export function useGlassTabBar(canvasRef, getLayout, options = {}) {
   }
 
   watch(getLayout, (layout) => apply(layout), { deep: true, flush: 'post' })
+  // Route changes only move the target; the renderer's own springs animate.
+  watch(getSelectedIndex, () => syncSelectedIndex(), { flush: 'post' })
   onMounted(() => apply(getLayout()))
 
   onBeforeUnmount(() => {

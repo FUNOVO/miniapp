@@ -5,12 +5,15 @@ import { HEADROOM, useGlassTabBar } from '../adapter/use-glass-tabbar.js'
 const props = defineProps({
   /** Measured rects from the DOM tab bar: {bar:{left,top,width,height}, tabs:[...]} */
   layout: { type: Object, required: true },
+  /** Route-derived tab index (home/book/mine → 0/1/2). */
+  selectedIndex: { type: Number, default: 0 },
 })
 
 const emit = defineEmits(['error'])
 
 const canvasRef = ref(null)
 const { ready } = useGlassTabBar(canvasRef, () => props.layout, {
+  selectedIndex: () => props.selectedIndex,
   onError: (err, phase) => {
     emit('error', {
       phase,

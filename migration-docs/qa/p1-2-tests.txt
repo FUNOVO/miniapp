@@ -1,0 +1,52 @@
+P1-2 路由联动 · 验收记录（第七轮）
+环境：IDE 内置 Chromium（ANGLE/RTX 3050），DPR=1，dev server 127.0.0.1:5173
+说明：为访问 /mine，localStorage 写入测试 token（后端未启动，接口 500 不影响布局）。
+
+一、首帧落位（独立刷新，不是从首页点击）
+  /            fraction=0  target=0  animRafId=null  press=0   → qa/p1-2-home-first.png
+  /book        fraction=1  target=1  animRafId=null  press=0   → qa/p1-2-book-first.png
+  /mine        fraction=2  target=2  animRafId=null  press=0   → qa/p1-2-mine-first.png
+  结论：首次同步使用当前真实 index；无 0→index 动画。
+
+二、三段切换（逐帧采样 fraction / pressProgress）
+  首页→选座 (0→1)：fraction 0.469 → 0.579 → 0.668 → 0.743 → 0.801 → 0.849 → … → 0.997；
+                    press 0.47 → 0.85（峰值），末帧回落
+  选座→我的 (1→2)：fraction 1.291 → 1.415 → 1.529 → 1.627 → 1.708 → 1.772 → … → 1.999
+  我的→首页 (2→0)：fraction 1.689 → 1.423 → 1.168 → 0.947 → 0.753 → 0.587 → … → 0.002（反向）
+  均为连续弹簧曲线，无跳变/NaN。
+
+三、快速连续切换（home → mine → home → book，间隔 80ms）
+  最终 fraction=1 / target=1 / hash=#/book；
+  47 帧连续采样 0.468 → … → 0.998；无 NaN；无瞬移。
+
+四、点击当前激活 tab（/book 上点“选座”）
+  包裹 renderer.setTabSelected 计数：调用 0 次；
+  fraction 1 / target 1 / animRafId=null / press=0；未重放动画。
+
+五、hideTab 与返回
+  #/checkin：glass canvas=0，全部 canvas=0，__glassTabBar=undefined，nav.tabbar 不存在
+  从 #/checkin 直接进入 #/mine：fraction=2 / target=2 / animRafId=null（首帧落位）
+
+六、WebGL 失败时的路由同步
+  注入 getContext('webgl')→null 后刷新 /book：
+    canvas=0，__glassTabBar=undefined；nav padding 10px / 白底 .95 / blur(14px)
+    日志：init failed → disabled after renderer error {phase:"init"}；无 route-sync 相关调用/异常
+  结论：失败后不再执行 setTabSelected。
+
+七、按压裁切（mask 与 HEADROOM）
+  实测按压瞬间：press=0.954，scaleY=1.335
+    指示器 top = 49 − 28×1.335 = 11.62 → mask 透明区（<16）裁掉 4.38px
+    指示器 bottom = 49 + 28×1.335 = 86.38 → canvas 81.5 裁掉 4.88px
+  理论上限（scale=1.393）：top=10（裁 6px）、bottom=88（裁 6.5px）；
+  速度拉伸 ×1.2 极限：top≈2.2（裁 13.8px）、bottom≈95.8（裁 14.3px）
+  证据截图：qa/p1-2-pressed-mid.png（按压中，指示器放大并被上下边界裁切）
+  结论：已知视觉限制，本轮不调整 mask/HEADROOM。
+
+八、资源与空闲
+  3 轮 home ⇄ checkin（每轮 checkin 时 canvas=0）：
+    texture 96/96，framebuffer 76/76，program 80/80，buffer 4/4
+  再进 /mine 一次后回 checkin：texture 120/120，framebuffer 95/95，program 100/100，buffer 5/5
+  停留 / 且无交互 900ms：animRafId=null，needsRedraw=false，requestAnimationFrame 调用 0 次
+
+九、构建
+  npm run build 成功：131 modules，JS 452.99 kB（gzip 139.55 kB），仅 "use client" 提示
