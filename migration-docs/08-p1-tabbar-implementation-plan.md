@@ -1,6 +1,7 @@
 # 08 · P1 底部导航玻璃化 · 开工前检查与实施方案
 
 > 第四轮交付。只做审计与方案，不改 `TabBar.vue`、不改业务页面、不新增玻璃业务组件、不改 Renderer/Shader。
+> **P1-1 已实现并通过；P1-2 的路由联动审计（含 mask/HEADROOM 冲突）见 `09-p1-2-route-sync-audit.md`。**
 > 上游根：`liquid-glass-webgl-main/`；Vue 根：`d:/TarimEDU/Developm/yuyue/server/miniapp`
 > 行号：Vue 侧为 `src/...`，上游侧为 `src/components/liquid-glass/...`；vendor 侧为 `src/liquid-glass/vendor/...`（与上游同构）。
 
