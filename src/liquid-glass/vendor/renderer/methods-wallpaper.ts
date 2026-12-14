@@ -4,6 +4,13 @@ import { generateContinuousCurvatureMask } from './continuous-mask'
 declare module './index' {
   interface LiquidGlassRenderer {
     loadWallpaper(src: string): Promise<void>
+    /** [LOCAL PATCH S2 — see vendor/VENDOR.md §3.1] Upload an already-available
+     *  texture source (HTMLCanvasElement / ImageBitmap / HTMLImageElement /
+     *  ImageData ...) as the wallpaper. Performs the full state update
+     *  (texture, size, ready, blur cache, wallpaperVersion, markAllDirty) and
+     *  calls requestRender() internally — callers must NOT call it again.
+     *  Throws without touching state if the resolved size is not > 0. */
+    loadWallpaperFromSource(source: TexImageSource, w?: number, h?: number): void
     loadSdfTexture(src: string): Promise<void>
     /** Upload precomputed RGBA SDF-texture pixels (e.g. from generateTextSdf)
      *  directly to the GPU, bypassing the Image load path. Used by the
@@ -24,6 +31,53 @@ declare module './index' {
   }
 }
 
+/** [LOCAL PATCH S2] Shared wallpaper upload: uploads `source` as the wallpaper
+ *  texture and updates ALL related renderer state (texture, size, ready flag,
+ *  blur cache, version, dirty flags) and requests a redraw. Both
+ *  loadWallpaper() (URL) and loadWallpaperFromSource() (Canvas / ImageBitmap /
+ *  ImageData ...) funnel through here so the state-update sequence exists in
+ *  exactly one place. See vendor/VENDOR.md §3.1. */
+function uploadWallpaper(
+  r: LiquidGlassRenderer,
+  source: TexImageSource,
+  w: number,
+  h: number
+): void {
+  if (!(w > 0) || !(h > 0)) {
+    throw new Error(`uploadWallpaper: invalid texture source size ${w}x${h}`)
+  }
+  const gl = r.gl
+  if (r.wallpaperTexture) gl.deleteTexture(r.wallpaperTexture)
+  const tex = gl.createTexture()!
+  gl.bindTexture(gl.TEXTURE_2D, tex)
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source)
+  const isPOT = (w & (w - 1)) === 0 && (h & (h - 1)) === 0
+  if (isPOT) {
+    gl.generateMipmap(gl.TEXTURE_2D)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+  } else {
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  }
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  r.wallpaperTexture = tex
+  r.wallpaperSize = [w || 1, h || 1]
+  r.wallpaperReady = true
+  // New wallpaper → cached blur results are stale.
+  r.clearBackdropBlurCache()
+  // Bump the wallpaper version so cached independent elFbos know their
+  // sampled backdrop has changed. markAllDirty() below flips every entry's
+  // valid flag; the version bump lets re-rendered entries stamp the new
+  // version so they won't be falsely reused after a future reload.
+  r.wallpaperVersion++
+  // Wallpaper now available → independent backdrop becomes active for all
+  // eligible elements, changing their sampling source. Mark all dirty.
+  r.markAllDirty()
+  r.requestRender()
+}
+
 export const wallpaperMethods = {
   /** Load the wallpaper image as a texture. */
   async loadWallpaper(this: LiquidGlassRenderer, src: string) {
@@ -34,38 +88,36 @@ export const wallpaperMethods = {
       img.onerror = () => reject(new Error('Failed to load wallpaper: ' + src))
       img.src = src
     })
-    const gl = this.gl
-    if (this.wallpaperTexture) gl.deleteTexture(this.wallpaperTexture)
-    const tex = gl.createTexture()!
-    gl.bindTexture(gl.TEXTURE_2D, tex)
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img)
-    const w = img.naturalWidth
-    const h = img.naturalHeight
-    const isPOT = (w & (w - 1)) === 0 && (h & (h - 1)) === 0
-    if (isPOT) {
-      gl.generateMipmap(gl.TEXTURE_2D)
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
-    } else {
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    uploadWallpaper(this, img, img.naturalWidth, img.naturalHeight)
+  },
+
+  /** [LOCAL PATCH S2] Inject an already-available texture source
+   *  (HTMLCanvasElement / ImageBitmap / HTMLImageElement / ImageData ...) as
+   *  the wallpaper. `w`/`h` override the source's own width/height. Throws
+   *  without touching any state if the resolved size is not > 0.
+   *  Calls requestRender() internally — callers must NOT call it again. */
+  loadWallpaperFromSource(
+    this: LiquidGlassRenderer,
+    source: TexImageSource,
+    w?: number,
+    h?: number
+  ) {
+    const s = source as unknown as {
+      width?: number
+      height?: number
+      naturalWidth?: number
+      naturalHeight?: number
     }
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    this.wallpaperTexture = tex
-    this.wallpaperSize = [w || 1, h || 1]
-    this.wallpaperReady = true
-    // New wallpaper → cached blur results are stale.
-    this.clearBackdropBlurCache()
-    // Bump the wallpaper version so cached independent elFbos know their
-    // sampled backdrop has changed. markAllDirty() below flips every entry's
-    // valid flag; the version bump lets re-rendered entries stamp the new
-    // version so they won't be falsely reused after a future reload.
-    this.wallpaperVersion++
-    // Wallpaper now available → independent backdrop becomes active for all
-    // eligible elements, changing their sampling source. Mark all dirty.
-    this.markAllDirty()
-    this.requestRender()
+    const sw = typeof s.width === 'number' && s.width > 0 ? s.width : s.naturalWidth
+    const sh = typeof s.height === 'number' && s.height > 0 ? s.height : s.naturalHeight
+    const rw = w ?? sw
+    const rh = h ?? sh
+    if (!(typeof rw === 'number' && typeof rh === 'number' && rw > 0 && rh > 0)) {
+      throw new Error(
+        `loadWallpaperFromSource: invalid texture source size ${String(rw)}x${String(rh)}`
+      )
+    }
+    uploadWallpaper(this, source, rw, rh)
   },
 
   /** Load the SDF texture (clock_sdf) for LockScreen glass. */
