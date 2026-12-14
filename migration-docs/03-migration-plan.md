@@ -20,6 +20,10 @@
 > - **P1-3（全局 Glass Stage 架构审计）**见 `10-p1-3-global-glass-stage-architecture.md`：明确 `GlassRendererHost`、中央元素注册表、460px 舞台 DOM 位置、原生滚动坐标、Scene FBO S1–S4 路线、底栏迁移与显存预算。**该文档只做审计，尚未实现。**
 > - §6.1 中"全屏 `inset:0` 的 `<LiquidGlassSurface>`"是第一轮设想，已按已确认决策 1（最大 460px 居中舞台）修正；以 `10` §6 为准（原文保留作历史）。
 
+> **第九轮更新（2026-12-14）**：
+> - **P1-3 架构决策收尾完成**：`10` §0 正式写入 D1–D5——最终架构为单 Canvas / 单 WebGL Context / 单 Renderer / 单 `GlassRendererHost` / 统一元素注册表 / 统一 Scene FBO；F-4 方向为 **F4-B 家族**（页面主要视觉表面逐步入 Scene，DOM 文字/图标留上层且不参与折射；F4-C 仅过渡、不是最终架构）；toggle 状态采用最小化按组清理接口（D4）；R-26 保留并在 S3 前完成复现验证（D5）；新增 §15 S1 前置检查清单。
+> - **S1 尚未开始**；本轮未编写任何源码，也未迁移页面背景/组件。此前各阶段结论（P0/P1-1/P1-2）保留不变。
+
 ---
 
 ## 0. 一句话方案
@@ -333,7 +337,7 @@ export function useGlass() { return inject(GLASS_KEY, null) }
 
 ### P1 · 底部导航玻璃化（1–2 天，收益最直观）
 
-> **状态（第八轮）**：P1-1（静态玻璃底栏）与 P1-2（路由联动）**已完成并验收**（`qa/p1-1-*`、`qa/p1-2-*`）；P1-3（全局 Glass Stage）仅完成架构审计与迁移方案（`10-p1-3-global-glass-stage-architecture.md`），未实现。下方原始规划保留；其中"新建 LiquidGlassTabBar.vue"已由实际实现（`TabBar.vue` + `GlassTabBarCanvas.vue` + `use-glass-tabbar.js`）替代。
+> **状态（第九轮）**：P1-1（静态玻璃底栏）与 P1-2（路由联动）**已完成并验收**（`qa/p1-1-*`、`qa/p1-2-*`）；P1-3 架构审计与决策收尾**已完成**（`10-p1-3-global-glass-stage-architecture.md`，D1–D5）；**S1 尚未开始**。下方原始规划保留；其中"新建 LiquidGlassTabBar.vue"已由实际实现（`TabBar.vue` + `GlassTabBarCanvas.vue` + `use-glass-tabbar.js`）替代；最终统一舞台路线以 `10` 为准（当前底栏小 Canvas 为过渡实现）。
 
 - 新建 `LiquidGlassTabBar.vue`：canvas 层 + 透明化后的 `.tabbar`
 - 元素构成（照抄上游 `build-bottom-tabs.ts` 的参数，`01` §10 与 catalog 审计）：
