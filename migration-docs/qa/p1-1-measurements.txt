@@ -1,0 +1,55 @@
+P1-1 静态玻璃底栏 · 实测记录
+浏览器：IDE 内置 Chromium（ANGLE / NVIDIA RTX 3050, D3D11），WebGL 1.0，DPR=1
+页面：http://127.0.0.1:5173/#/  （后端未启动，接口 500 与底栏无关）
+
+一、几何（视口 1280×756；DOM 实测）
+nav.tabbar        x=410.00  y=690.50  w=460.00  h=65.50   z=100  bg=rgba(0,0,0,0)
+canvas            x=410.00  y=674.50  w=460.00  h=81.50   z=99   pointer-events=none
+canvas 高          = barH(65.50) + HEADROOM(16) = 81.50，底边与 nav 底边对齐
+nav padding-left  = 40px（glassX），right padding 同
+DOM tab rects（相对 nav）：x=40.00 / 166.67 / 293.34，w=126.67，中心=103.34 / 230.01 / 356.68
+容器 tabbar-container rect（canvas 内）: x=36  y=17  w=388  h=64  r=32
+内容区几何                             : x=40  y=21  w=380  h=56  r=28
+指示器 tabbar-indicator rect           : x=40  y=21  w=126.67  h=56
+指示器中心 103.34 vs tab0 中心 103.34 → delta = 0.00（对齐）
+containerRect（指示器语义）            : x=36 y=21 w=388 h=56
+containerCenterX/Y                     : 230 / 49
+
+二、层级与点击
+canvas z-index=99，nav z-index=100；canvas pointer-events=none
+点击“选座”后 URL → #/book，TabBar 选中态更新（DOM 路由接管，canvas 未拦截）
+
+三、Canvas 不透明 / headroom 遮挡
+alpha=false（renderer/index.ts:970-972），canvas 像素不透明
+Book 页实测：canvas top=674.50，.book-bar bottom=690.00 → 几何重叠 15.50px
+未加 mask 时：headroom 的渐变带覆盖 .book-bar 底部 15.5px（截图对比可见）；
+加 mask（top 16px 全透明）后：book-bar 完整可见，无矩形遮挡（p1-1-book-mask.png）
+mask: linear-gradient(to bottom, transparent 0, transparent 16px, #000 16px)
+说明：mask 仅在 Chromium 验证；iOS Safari 未验证；将来指示器按压缩放进入 headroom 会被此 mask 裁掉。
+
+四、生命周期 / 资源
+多次挂载卸载（home ⇄ login，3 轮，最终停在 login）：
+  每轮 login: canvas=0，tabCanvas=false，__glassTabBar=undefined
+  每轮 home : canvas=1，tabCanvas=true
+累计 GL 计数（Page.addScriptToEvaluateOnNewDocument 钩子）：
+  createTexture 81 / deleteTexture 81
+  createFramebuffer 70 / deleteFramebuffer 70
+  createProgram 77 / deleteProgram 77
+  createBuffer 4 / deleteBuffer 4      → 净差全为 0
+dispose 日志：[glass-tabbar] disposed {rafId: null, animRafId: null}
+静止状态：needsRedraw=false，rafId=null，animRafId=null，requestAnimationFrame 800ms 内调用 0 次
+
+五、窄屏（Emulation 390×844，DPR=1）
+IDE 窗口不可见时 ResizeObserver 未自动触发；手动 dispatch resize 后：
+  canvas x=0 w=390；container w=318（=390-72）；tabW=103.33；指示器 w=103.33 与 tab0 对齐
+说明：真实窗口 resize 会触发 window resize + ResizeObserver；该条仅为宽度映射验证。
+
+六、纹理与元素
+wallpaperReady=true，wallpaperSize=[460,82]（设备像素，DPR=1）
+元素：["tabbar-container","tabbar-indicator"]（无 tab 文字元素；DOM 负责图标/文字）
+折射源：合成渐变 #f4f6f3 → #ffffff（非 DOM 采集、非真实内容折射）
+
+七、未验证
+- iOS Safari（WebGL1/highp/sampler/mask/安全区）
+- 真机触摸（本轮 canvas 不接管指针，不涉及手势，但未真机复测）
+- 指示器按压动画：P1-1 未触发 setTabSelected，未测 78px 溢出与 mask 裁切的实际观感
