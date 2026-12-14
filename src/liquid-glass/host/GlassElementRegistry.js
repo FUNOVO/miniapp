@@ -78,6 +78,45 @@ function canonicalize(value) {
   return JSON.stringify(String(value))
 }
 
+/**
+ * Minimal ownership clone: element configs are JSON-like (plain objects,
+ * arrays and primitives). We deliberately do NOT use structuredClone (it can
+ * reject DOM/unsupported fields and changes semantics) and do NOT freeze
+ * caller objects. Anything that is not a plain object/array/primitives is
+ * rejected at the registry boundary, so the registry owns an immutable-by-
+ * convention snapshot of each config and external mutation cannot bypass
+ * update() or desynchronize canonicalize()/applied state.
+ */
+function cloneConfig(value, seen = new WeakSet()) {
+  if (value === null) return null
+  const type = typeof value
+  if (type === 'string' || type === 'number' || type === 'boolean' || type === 'undefined') {
+    return value
+  }
+  if (type !== 'object') {
+    throw registryError(`unsupported element config value of type ${type}`)
+  }
+  if (seen.has(value)) {
+    throw registryError('cyclic element config is not supported')
+  }
+  seen.add(value)
+  let clone
+  if (Array.isArray(value)) {
+    clone = value.map((item) => cloneConfig(item, seen))
+  } else {
+    const proto = Object.getPrototypeOf(value)
+    if (proto !== Object.prototype && proto !== null) {
+      throw registryError('non-plain object in element config is not supported')
+    }
+    clone = {}
+    for (const key of Object.keys(value)) {
+      clone[key] = cloneConfig(value[key], seen)
+    }
+  }
+  seen.delete(value)
+  return clone
+}
+
 function validateAndCopyElements(elements) {
   if (!Array.isArray(elements)) {
     throw registryError('elements must be an array')
@@ -85,7 +124,7 @@ function validateAndCopyElements(elements) {
   const seen = new Set()
   const copy = new Array(elements.length)
   for (let i = 0; i < elements.length; i++) {
-    const el = elements[i]
+    const el = cloneConfig(elements[i])
     if (!el || typeof el !== 'object' || Array.isArray(el)) {
       throw registryError(`elements[${i}] must be an object`)
     }
@@ -164,7 +203,7 @@ function cloneEntry(entry) {
     layer: entry.layer,
     layerOrder: entry.layerOrder,
     seq: entry.seq,
-    elements: entry.elements.slice(),
+    elements: entry.elements.map((el) => cloneConfig(el)),
     groupIds: entry.groupIds.slice(),
   }
 }
@@ -374,8 +413,11 @@ export class GlassElementRegistry {
     }
 
     this.#counters.commitAttempts += 1
+    // Submit fresh copies: applied snapshot and Renderer hold separate values,
+    // so neither caller mutation nor vendor writes can desynchronize them.
+    const submittedElements = elements.map((el) => cloneConfig(el))
     const plan = {
-      elements: elements.slice(),
+      elements: submittedElements,
       elementIds: elementIds.slice(),
       groupIds: groupIds.slice(),
       removedGroupIds: removedGroupIds.slice(),

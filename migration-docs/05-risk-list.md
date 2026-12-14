@@ -49,6 +49,8 @@
 > **第九轮更新（2026-12-14）**：P1-3 架构决策收尾完成（`10` §0 D1–D5）。R-24 方向确立为 F4-B（残余视觉关系待原型验证）；R-25 采用 D4 最小按组清理接口（名称待定）；R-26 保留并在 S3 前完成复现与验证（D5）；其余风险保持开放，未标记为解决。**S1 尚未开始。**
 >
 > **第十一轮更新（2026-12-14）**：S1-A（`d288e82`）与 S1-B 已完成。R-25 的 vendor 最小接口已落地为 `removeToggleGroup(groupId): boolean`（`vendor/VENDOR.md` §3.3），注册表按 owner 自动清理其 groupIds 并经真实 Renderer 验证首帧落位与其他组隔离；R-25 仍需在 S3 底栏迁入常驻 Stage 后做整体迁移回归，暂不标为完全关闭。R-26 **仍未复现/未修复**，仅建立注册表→Host 的场景变更标记与缓存失效所有权边界（未修改 `useBlurCache`、未全局关闭 blur cache），S3 前硬门禁不变。其余风险保持开放，未标记为解决。详见 `12-s1-b-element-registry.md`、`qa/s1-b-tests.txt`。
+>
+> **第十二轮更新（2026-12-14）**：S1-C 完成。R-26 **已复现但未修复**：两个场景玻璃 + 同帧滚动/内容变化时第二个玻璃命中旧 `scene_*` 缓存，交换玻璃顺序后命中跟随第二个元素；最小修复方案为 render 帧首统一计算滚动标志，待评审并单独登记 vendor patch；S3 门禁仍关闭。R-27 的 resize 防抖（100ms）和 DPR/visualViewport 区分已实现并通过桌面验证，真机地址栏/键盘仍待验证。R-29 增加 Vue 服务在 failed/context-lost/卸载后的安全不可用语义（不提供自动 reinit）。R-30 保持开放。详见 `13-s1-c-viewport-scroll-lifecycle.md`、`qa/s1-c-tests.txt`。
 
 **R-21–R-30 状态与处理阶段（第九轮）**
 
@@ -475,6 +477,8 @@
 **第九轮更新（D5）**：**保留 R-26，未修复**。已明确要求（`10` §8.5.3–8.5.6）：S3 启动前必须完成最小复现（2 个场景玻璃 + 场景色块 + 滚动/改色；两组缓存 key 与像素记录）、区分缓存命中与场景更新、验证第二块玻璃是否采样旧场景；按场景给出可用/应关闭缓存策略；Stage 统一管理失效入口。**不得把"关闭全部 blur cache"作为未经验证的最终方案**；未完成验证不得进入 S3。
 
 **第十一轮更新（S1-B，2026-12-14）**：S1-B 只落地缓存所有权边界——`GlassElementRegistry` 不调用任何缓存 API，仅生成 `sceneChanged` 标记；Host 仅在 scene 层元素提交变化成功后调用一次 `clearBackdropBlurCache()`。未修改 `useBlurCache`（保持默认 true，未全局关闭缓存），未按元素 id 清缓存，未实现滚动/动画/多玻璃缓存策略，**R-26 未复现、未修复、未宣称解决**；S3 前复现验证硬门禁不变。详见 `12-s1-b-element-registry.md` §8。
+
+**第十二轮更新（S1-C，2026-12-14）**：**R-26 已复现，仍未修复**。真实 Renderer（两个场景色块 + gA/gB 两个 `independentBackdrop:false`、`blurRadius=8`、scene cache 开启）在同帧“改 B 色块 + `setScrollY(2)`”时，日志仅出现第二个玻璃 `scene_gB_8_k` 命中旧缓存，gB 像素保持旧蓝；交换玻璃顺序后命中变为 `scene_gA_8_k`，证明缺陷为逐元素 `_lastBlurCacheScrollY` 判定（`:419-420`），与 id 无关。未修改 `useBlurCache`，未以全局关缓存掩盖。最小修复建议：render 帧首统一计算 `sceneScrollChangedThisFrame`，`resolveBackdropTex` 只读该标志；属于极小 vendor patch，需评审并登记 `VENDOR.md`。**S3 启动前必须完成修复或经实测的替代策略验证；本轮不得宣称解决。**证据见 `qa/s1-c-tests.txt` §六。
 
 ---
 

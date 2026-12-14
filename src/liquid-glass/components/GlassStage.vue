@@ -1,10 +1,20 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { GlassRendererHost } from '../host/GlassRendererHost.js'
+import {
+  bindGlassStageService,
+  unbindGlassStageService,
+  updateGlassStageServiceStatus,
+} from '../host/glass-stage-service.js'
 
-// S1-A global Glass Stage: app-level singleton DOM container + the single
+const props = defineProps({
+  /** Stable service object provided by App.vue; never contains renderer/gl. */
+  service: { type: Object, default: null },
+})
+
+// S1-A/S1-C global Glass Stage: app-level singleton DOM container + the single
 // GlassRendererHost. Holds no business state and never receives/unwraps the
-// renderer; it only reacts to Host state (ready / failed / context-lost).
+// renderer; it binds a restricted API onto the provided Stage service.
 const surfaceRef = ref(null)
 const status = ref('idle')
 const failurePhase = ref(null)
@@ -32,6 +42,7 @@ function publishProbe() {
 function onStateChange(snapshot) {
   status.value = snapshot.status
   failurePhase.value = snapshot.failurePhase
+  updateGlassStageServiceStatus(props.service, snapshot)
   if (!import.meta.env.DEV) return
   if (snapshot.status === 'ready') {
     console.log('[glass-stage] ready', {
@@ -61,6 +72,8 @@ onMounted(() => {
       onStateChange,
     })
     host.init()
+    // Bind only the restricted facade; renderer/gl are never passed out.
+    bindGlassStageService(props.service, host)
     publishProbe()
   } catch (err) {
     // Host.init() never throws, but the Stage must stay safe even if it did:
@@ -68,13 +81,19 @@ onMounted(() => {
     console.error('[glass-stage] unexpected init error:', err)
     status.value = 'failed'
     failurePhase.value = 'stage-init'
+    updateGlassStageServiceStatus(props.service, {
+      status: 'failed',
+      failurePhase: 'stage-init',
+      failureMessage: String((err && err.message) || err),
+    })
   }
 })
 
 onBeforeUnmount(() => {
   if (host) {
+    let snap = null
     try {
-      const snap = host.dispose()
+      snap = host.dispose()
       if (import.meta.env.DEV) {
         console.log('[glass-stage] disposed', {
           stats: snap.stats,
@@ -84,7 +103,10 @@ onBeforeUnmount(() => {
     } catch (err) {
       console.error('[glass-stage] dispose failed:', err)
     }
+    unbindGlassStageService(props.service, snap)
     host = null
+  } else {
+    unbindGlassStageService(props.service, null)
   }
   if (import.meta.env.DEV) delete window.__glassStage
 })

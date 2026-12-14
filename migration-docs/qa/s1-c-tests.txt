@@ -1,0 +1,200 @@
+S1-C 全局 Glass Stage 视口、滚动与生命周期协调 · 验证记录（第十二轮）
+环境：IDE 内置 Chromium（ANGLE / NVIDIA RTX 3050 Laptop GPU, D3D11），WebGL 1.0，DPR=1（默认），
+      dev server http://127.0.0.1:5173；页面视口默认 1280×756。
+测试注入：Page.addScriptToEvaluateOnNewDocument（仅测试期间，测试后已移除，不写入仓库）：
+  GL create/delete、getContext/loseContext、requestAnimationFrame、window/visualViewport listener add/remove。
+说明：IDE 后台标签页的 rAF 可能被节流，所有需要等待滚动/防抖的步骤均显式 await requestAnimationFrame
+      后再 sleep；这不改变生产代码行为。
+
+======================================================================
+一、实施前源码核对结论
+======================================================================
+- HEAD 855435b，工作区干净；13 号文档实施前不存在。
+- Host 现状：dpr 上限 2、首次 resize 前配置、surface 实测；无防抖/DPR 监听/滚动同步/内容高度同步/provide。
+- Renderer:
+  setContentHeight(h)  -> contentHeight=h; clampScrollY(); requestRender()  （methods-scroll.ts:23-27）
+  setScrollY(y)        -> scrollVelocity=0; scrollY=clampScrollValue(y); requestRender()（:35-47）
+  clampScrollValue(y)  -> max = max(0, contentHeight - cssHeight)，返回 clamp 值（:77-82）
+  resize(cssW,cssH)    -> canvas.width=round(cssW*dpr)；FBO 设备像素；cssWidth/cssHeight=CSS px
+  render()             -> scroll:true 元素 effective y = rect.y - scrollY（methods-render.ts:165,184,203,320）
+  Stage 固定 top:0，因此 window.scrollY 直接作为 renderer.scrollY；contentHeight/scrollY 均为 CSS px。
+- 缓存：scene key `scene_<id>_<qRadius>_<k|g>`；isScrolling 在每次元素调用时比较并更新
+  `_lastBlurCacheScrollY`（methods-render-glass-backdrop.ts:419-420）；R-26 尚未复现。
+- 注册表：仅浅拷贝数组，元素对象与调用方共享；Renderer 源码未发现对元素配置字段赋值，但外部修改对象会
+  绕过 update 并改变提交内容/签名；需要最小所有权克隆。
+
+======================================================================
+二、视口 / DPR / Resize
+======================================================================
+1. 初次加载 /（1280×756，DPR=1）
+   Stage status=ready；viewport.stageCssSize=[460,756]，drawingBufferSize=[460,756]，
+   dpr=1，rawDevicePixelRatio=1，pageViewport=[1280,756]，visualViewport={1280,756,offsetTop:0,scale:1}
+   stats：rendererResizeCalls=1，resizeRequests=1，resizeDebouncedCalls=1，
+          setScrollYCalls=1，setContentHeightCalls=1，registrySetElementsCalls=0
+   live：scrollY=0，contentHeight=756
+2. DPR 环境模拟（CSS 视口固定 1280×756）
+   DPR=1.5：raw=1.5，dpr=1.5，stage=[460,756]，drawing=[690,1134]，FBO=[690,1134]，
+            rendererResizeCalls=2，dprChangeEvents=1（matchMedia 触发）
+   DPR=2  ：raw=2，dpr=2，drawing=[920,1512]，FBO=[920,1512]，rendererResizeCalls=3，dprChangeEvents=2
+   DPR=3  ：raw=3，dpr=2（上限），drawing/FBO 仍=[920,1512]，rendererResizeCalls 仍=3，dprChangeEvents=3
+   恢复 DPR=1：drawing/FBO=[460,756]，rendererResizeCalls=4
+3. visualViewport 与 Stage 尺寸分离
+   连续 dispatch 10 次 visualViewport resize：
+     visualViewportEvents +10，resizeRequests +10，resizeDebouncedCalls +1，
+     resizeSkippedUnchanged +1，rendererResizeCalls 不变（4），stage 仍 [460,756]
+   Emulation 改 CSS 视口为 390×844：
+     stage=[390,844]，pageViewport=[390,844]，drawing=[390,844]，FBO=[390,844]，
+     rendererResizeCalls=5，dpr=1，contentHeight=844
+   （说明：visualViewport 只触发防抖后的 Stage 实测；Stage CSS 尺寸未变则不会 resize）
+4. Resize 防抖
+   多次 window resize / visualViewport resize 在同一 100ms 窗口内只产生 1 次 debounced 实测；
+   尺寸/DPR 未变时 resizeSkippedUnchanged 递增且 renderer.resize 不调用；
+   resizeDebounceMs 可由 Host 选项覆盖（本轮 Stage 使用默认 100ms）。
+
+======================================================================
+三、原生滚动同步与坐标
+======================================================================
+1. 内容高度变化
+   初始 docH=756，Host contentHeight=756
+   插入 2000px spacer 后：contentHeight=2756，setContentHeightCalls 1→2，rendererResizeCalls 仍=1，
+     registrySetElementsCalls 仍=0（内容高度变化不会重建 FBO / 提交元素表）
+   移除 spacer 后：contentHeight=756，setContentHeightCalls=3，docH=756
+2. 普通滚动
+   spacer 存在时 window.scrollTo(0,321) + 显式 rAF 后：
+     window.scrollY=321，Host viewport.scrollY=321，live.scrollY=321，
+     setScrollYCalls=2，setContentHeightCalls=2，registrySetElementsCalls=0，rendererResizeCalls=1
+   连续 12 次快速 window.scrollTo + scroll 事件：
+     scrollSyncRequests 增至 19，scrollSyncFrames=3（rAF 合并），
+     registrySetElementsCalls=0，rendererResizeCalls=1，idle rAF 增量 0
+3. 初始非顶部滚动位置（隔离 Host）
+   卸载 App 后插入 1800px spacer，window.scrollTo(0,417)；再创建 Host 并 init()：
+     initOk=true，viewport.scrollY=417，live.scrollY=417，viewport.contentHeight=1800，
+     setScrollYCalls=1，setContentHeightCalls=1，registrySetElementsCalls=0
+   （说明：初始化末尾同步调用 #applyScroll('init')，第一帧即为真实 scrollY）
+4. Renderer 坐标直接验证（真实 Renderer，400×300，DPR=1，contentHeight=600，showCullDebug）
+   scroll:true 元素 rect.y=250：scrollY=0 → effective y=250；scrollY=100 → effective y=150
+   scroll:false 元素 rect.y=250：scrollY=0/100 均为 250
+   renderer.getScrollY()=100；clampScrollValue(999)=300（max=contentHeight-cssHeight）；
+   cssHeight=300，FBO=[400,300]，canvasPx=[400,300]
+   （说明：scrollY 正向下，scroll 元素 y = rect.y - scrollY，FBO 与画布为设备像素）
+
+======================================================================
+四、Vue 全局服务 provide/inject
+======================================================================
+1. App.vue provide 稳定服务对象（GLASS_STAGE_SERVICE Symbol）
+   从根组件实例 provides 读取：service 存在；keys 仅 ['status','available','register','update',
+   'unregister','getRegistrySnapshot','getStatus']；无 renderer/gl/canvas/host 引用。
+   初始：status=ready，available=true，getStatus={status:'ready',available:true,...}
+2. 服务注册/更新/注销
+   同 tick register('svc:a', scene [svc:a]) + register('svc:b', fixed [svc:b])：
+     返回 [true,true]；registrySetElementsCalls 由 0→1；
+     owners=[{svc:a,scene,seq:1},{svc:b,fixed,seq:2}]；live.elementIds=['svc:a','svc:b']
+   scrollTo(222) 后：viewport.scrollY=222，live.scrollY=222，registrySetElementsCalls 仍=1
+   update('svc:b',[svc:b2]) → 返回 true，live.elementIds=['svc:a','svc:b2']，setEl=2
+   unregister 两者 → 返回 [true,true]，owners=0，live.elementIds=[]，setEl=3
+3. 初始化失败（qaFail=stagewebgl，仅 Stage getContext=null）
+   Stage status=failed, canvasAttached=false；service.status=failed, available=false,
+   getStatus.failurePhase=renderer / failureMessage='WebGL not supported'
+   service.register(...) 返回 false；registrySetElementsCalls=0；无残留 canvas；
+   旧底栏 glass canvas 仍在，点击“选座” → #/book 正常
+4. Context Lost（服务已注册元素后对 Stage canvas loseContext）
+   after：status=context-lost，canvasAttached=false，service.status=context-lost/available=false；
+   setEl 仍=1，registryCommitBlocked=0（服务层已拒绝调用，未进入 Host 提交）
+   post-loss service.register(...) 返回 false；entries/applied 均保持原 ['lost:e']；旧底栏与路由正常
+5. Stage 卸载后
+   app.unmount() 后：service.status=unavailable，available=false；
+   register→false，update→false，getRegistrySnapshot→null，均不抛异常；canvases=0
+
+======================================================================
+五、注册表数据所有权
+======================================================================
+- register 时外部 element 对象 {id:'own:a', rect.w:10} 被 clone；提交 plan 里的元素 !== 外部对象：
+  sameRef=false，submittedId='own:a'，submittedW=10
+- 外部随后修改 id='own:hacked', rect.w=99：registry.appliedElementIds 仍 ['own:a']，
+  owners[0].elementIds 仍 ['own:a']，已提交对象仍 id='own:a'/w=10，commitCalls 仍=1
+- 修改 getSnapshot() 返回值（push owners[0].elementIds、layers.scene=999）不影响内部：
+  再次 getSnapshot 仍 ['own:a'] / layers.scene=0
+- 显式 service.update('o',[external]) 后才采用新值：applied=['own:hacked']，submittedW=99，commitCalls=2
+- 非 plain 对象（DOM 节点）抛 `[glass-registry] non-plain object in element config is not supported`；
+  函数字段抛 `[glass-registry] unsupported element config value of type function`；未使用 structuredClone / freeze。
+
+======================================================================
+六、R-26 双玻璃场景缓存复现（真实 Renderer，DPR=1，400×300）
+======================================================================
+设置：contentHeight=600，setBackgroundColor([1,1,1])，blurCacheMissesPerFrame=2，
+      useBlurCache=true（未修改），两个 scene 色块 barA(红)/barB(蓝)，两个场景玻璃
+      gA/gB（independentBackdrop:false, blurRadius:8，元素顺序 gA 先 gB），
+      backdropBlurCache 用 Proxy 记录 .get(key) 的命中。
+1. 预热：cache keys=['scene_gA_8_k','scene_gB_8_k']；
+   gA 像素 [255,0,0,255]，gB 像素 [0,0,255,255]；首次两次 miss，后续命中。
+2. 变体 1（仅内容变化，不滚动、不清缓存）：B 色块改绿；
+   log：scene_gA_8_k hit=true，scene_gB_8_k hit=true；
+   gB 仍 [0,0,255,255]（R-21 已记录行为：scene key 不含内容版本）。
+3. 变体 2（内容变化 + 滚动同帧，不清缓存）：B 改绿 + setScrollY(2)：
+   scrollY=2，_lastBlurCacheScrollY=2；
+   log 仅出现 `scene_gB_8_k hit=true`（gA 因逐元素 isScrolling=true 跳过缓存，gB 误判未滚动命中旧缓存）；
+   gB 像素仍为旧蓝 [0,0,255,255]。
+4. 交换玻璃顺序（元素顺序 scene bars → gB → gA）重复变体 2：
+   log 仅出现 `scene_gA_8_k hit=true`；缓存 key 顺序变为 ['scene_gB_8_k','scene_gA_8_k']；
+   证明“命中旧缓存的是第二个场景玻璃”，与具体 id 无关。
+5. 对照组：clearBackdropBlurCache() 后同状态渲染，log 显示两个 key 均 miss=false→重新生成；
+   对照仅作为缓存重建判据（清缓存后该实验页像素受 GL 状态影响呈白，不用作颜色对照）。
+6. 结论：**R-26 已复现，未修复**。根因与 docs 10 §8.5 推导一致：
+   `isScrolling = scrollY !== _lastBlurCacheScrollY` 在每次元素调用中即时更新，第一个玻璃消费掉“滚动变化”，
+   同帧第二个玻璃误判为静态并命中旧 scene cache。
+   最小修复方案（本轮不实施，待评审）：render() 帧首统一计算一次
+   `sceneScrollChangedThisFrame = scrollY !== lastRenderedScrollY`，resolveBackdropTex 只读该帧标志，
+   不再逐元素更新 `_lastBlurCacheScrollY`；涉及 index.ts/methods-render.ts/methods-render-glass-backdrop.ts
+   的极小 patch，必须单独登记 VENDOR.md。禁止以全局关闭 useBlurCache 掩盖。
+
+======================================================================
+七、Host 提交副作用失败顺序（隔离 Host + 原型注入）
+======================================================================
+1. setElements 抛错：
+   调用顺序 setElements([a1]) → setElements([])（回滚上一份有效表）；
+   未进入 group 清理/缓存清理；Host stats：registryCommitFailures=1，rollbackCalls=1，rollbackSuccesses=1；
+   registry entries/applied 均回滚为 []；lastFlush.status=failed
+2. removeToggleGroup 抛错：
+   调用顺序 setElements([]) → removeToggleGroup('gB')；
+   Host stats：registryGroupCleanupErrors=1，registrySetElementsCalls=2，registryCommitted=2；
+   lastFlush.status=applied；toggleStates 仍保留 gB（组清理不可回滚，但被隔离为局部错误）
+3. clearBackdropBlurCache 抛错（scene 变化提交）：
+   调用顺序 setElements([c2]) → clearBackdropBlurCache() → setElements([c1])（元素回滚）；
+   Host stats：registryCommitFailures=1，rollbackSuccesses=1，registryCacheInvalidationErrors=1；
+   registry entries/applied 回滚 ['c1']；toggleStates gC 不变；
+   已发生的 toggle 删除/缓存部分删除无法回滚，不宣称原子事务。
+
+======================================================================
+八、页面回归与资源
+======================================================================
+路由流程：
+  /home：page=home，Stage ready/init=1/created=1/disposed=0/setEl=0，scrollY=0，contentHeight=756，
+         canvases=[glass-stage, glass-tabbar-canvas]，tabFraction={0,0}，service ready/available
+  /book：page=book，contentHeight=879，tabFraction={1,1}，Stage 仍 ready/created=1
+  /mine（测试 token）：page=mine，contentHeight=823，tabFraction={2,2}
+  /home：contentHeight=756，tabFraction={0,0}
+  /login（清空 token）：page=login，canvases=[glass-stage]，TabBar 隐藏，Stage ready
+  /home：tabFraction={0,0}，canvases=2
+应用卸载：
+  unmountError=null；canvases=0；rafActive=0；
+  GL before→after：texture 150/150，framebuffer 58/58，program 59/59，buffer 3/3，loseContext 0→1
+  listener add/remove 全部成对：window resize ×3、orientationchange ×1、scroll ×1、
+    VisualViewport resize ×1、#glass-stage webglcontextlost ×1、HTMLCanvasElement webglcontextlost ×2
+
+======================================================================
+九、构建与清理
+======================================================================
+npm run build：成功；136 modules transformed；
+  dist/index.html 0.63 kB (gzip 0.43)
+  dist/assets/index-*.css 30.11 kB (gzip 6.46)
+  dist/assets/index-*.js 481.48 kB (gzip 147.50)（文件名哈希随 __BUILD_TIME__ 变化）
+  唯一警告：vendor/renderer/index.ts "use client" directive ignored（既有）
+测试后已移除全部注入脚本、清空测试 token、恢复 Emulation、停止临时 dev server。
+
+======================================================================
+十、待真机验证 / 未解决
+======================================================================
+- iOS Safari、真机软键盘、浏览器地址栏真实伸缩：桌面模拟不能替代，标记 [待真机验证]。
+- visualViewport 与 100dvh 在真机上的交互、safe-area、旋转，未实测。
+- R-26 已复现但未修复；S3 硬门禁仍关闭，最小 patch 待评审。
+- 未迁移 TabBar/页面视觉内容；未开始 S2/S3。

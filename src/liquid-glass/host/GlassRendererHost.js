@@ -1,11 +1,18 @@
 import { LiquidGlassRenderer } from '../vendor/renderer/index.ts'
 import { GlassElementRegistry } from './GlassElementRegistry.js'
 
-// S1-A/S1-B: the ONLY manager of the application-level global renderer.
+// S1-A/S1-B/S1-C: the ONLY manager of the application-level global renderer.
 // One Host owns exactly one canvas + WebGL context + LiquidGlassRenderer and
-// the single GlassElementRegistry. The renderer instance is kept in a private
-// field and is NEVER exposed to business components; components submit
-// elements only through register/update/unregister (see migration-docs/11 and 12).
+// the single GlassElementRegistry. It also owns Stage sizing/DPR/resize and
+// native window scroll -> renderer sync. The renderer instance is kept in a
+// private field and is NEVER exposed to business components (see docs 11-13).
+
+// Coordinate contract (verified against vendor sources):
+//   Stage CSS px: canvas-relative, top-left origin; renderer.resize(cssW, cssH)
+//   WebGL drawing buffer px: round(css * dpr); FBOs are sized in device px
+//   dpr: capped devicePixelRatio (default max 2); set BEFORE first resize()
+//   scrollY/contentHeight: CSS px. scroll:true element screen y = rect.y - scrollY.
+//   Stage is fixed at top:0, so window.scrollY is directly usable as scrollY.
 
 const PROGRAM_FIELDS = [
   'elementProgram',
@@ -81,6 +88,11 @@ export class GlassRendererHost {
       surface: options.surface || null,
       maxDpr: options.maxDpr ?? 2,
       blurDownsample: options.blurDownsample ?? 4,
+      // Trailing debounce so address-bar animation / repeated visualViewport
+      // notifications cannot rebuild all FBOs on every animation frame.
+      resizeDebounceMs: Number.isFinite(options.resizeDebounceMs) && options.resizeDebounceMs >= 0
+        ? options.resizeDebounceMs
+        : 100,
       onStateChange: typeof options.onStateChange === 'function' ? options.onStateChange : null,
     }
     this.#s = {
@@ -96,9 +108,17 @@ export class GlassRendererHost {
       failurePhase: null,
       failureMessage: null,
       dpr: 1,
+      rawDpr: 1,
       blurDownsample: this.#options.blurDownsample,
       cssW: 0,
       cssH: 0,
+      scrollY: null,
+      contentHeight: null,
+      lastScrollSource: null,
+      pendingSizeSource: null,
+      pendingScrollSource: null,
+      resizeTimer: null,
+      scrollRafId: null,
       canvasPixelW: 0,
       canvasPixelH: 0,
       fboW: 0,
@@ -106,8 +126,16 @@ export class GlassRendererHost {
       glInfo: null,
       programs: null,
       resizeObserver: null,
+      contentResizeObserver: null,
+      contentMutationObserver: null,
       contextLostHandler: null,
       windowResizeHandler: null,
+      orientationChangeHandler: null,
+      windowScrollHandler: null,
+      visualViewportHandler: null,
+      dprMediaQuery: null,
+      dprChangeHandler: null,
+      dprWatchRaw: null,
       initStartedAt: 0,
       readyAt: null,
       lastDispose: null,
@@ -125,6 +153,16 @@ export class GlassRendererHost {
         rendererDisposed: 0,
         rendererDisposeErrors: 0,
         rendererResizeCalls: 0,
+        resizeRequests: 0,
+        resizeSkippedUnchanged: 0,
+        resizeDebouncedCalls: 0,
+        visualViewportEvents: 0,
+        dprChangeEvents: 0,
+        setScrollYCalls: 0,
+        setContentHeightCalls: 0,
+        scrollSyncRequests: 0,
+        scrollSyncFrames: 0,
+        contentMutationEvents: 0,
         contextLostEvents: 0,
         contextDropRequests: 0,
         failures: 0,
@@ -143,6 +181,7 @@ export class GlassRendererHost {
         registryGroupCleanupErrors: 0,
         registrySceneChanges: 0,
         registryCacheInvalidations: 0,
+        registryCacheInvalidationErrors: 0,
       },
     }
     this.#registry = new GlassElementRegistry({
@@ -218,6 +257,7 @@ export class GlassRendererHost {
       phase = 'configure'
       // dpr / blurDownsample MUST be set before the first resize()
       // (methods-wallpaper.ts:329-340, methods-fbo.ts:96-246).
+      s.rawDpr = typeof window !== 'undefined' ? Number(window.devicePixelRatio) || 1 : 1
       s.dpr = computeDpr(this.#options.maxDpr)
       renderer.dpr = s.dpr
       renderer.blurDownsample = s.blurDownsample
@@ -234,9 +274,13 @@ export class GlassRendererHost {
       this.#captureRendererGeometry()
 
       phase = 'listeners'
-      this.#attachResizeListeners()
+      this.#attachEnvironmentListeners()
 
       s.initialized = true
+      phase = 'scroll-sync'
+      // Initial scroll position / content height are applied synchronously so
+      // a reload at a non-zero scrollY is correct on the very first frame.
+      this.#applyScroll('init')
       s.readyAt = nowMs()
       s.status = 'ready'
       this.#notify()
@@ -344,6 +388,10 @@ export class GlassRendererHost {
               )
             : {},
           useBlurCache: !!r.useBlurCache,
+          scrollY: r.scrollY,
+          contentHeight: r.contentHeight,
+          lastRenderedScrollY: r.lastRenderedScrollY,
+          lastBlurCacheScrollY: r._lastBlurCacheScrollY,
           fgTextureIds: r.fgTextures ? [...r.fgTextures.keys()] : [],
           fgDirtyIds: r.fgDirtyIds ? [...r.fgDirtyIds] : [],
           elFboCacheIds: r.elFboCache ? [...r.elFboCache.keys()] : [],
@@ -370,6 +418,31 @@ export class GlassRendererHost {
       fboSize: [s.fboW, s.fboH],
       glInfo: s.glInfo ? { ...s.glInfo } : null,
       programs: s.programs ? { ...s.programs } : null,
+      viewport: {
+        // CSS px: stage surface rect (not the page viewport)
+        stageCssSize: [s.cssW, s.cssH],
+        // WebGL drawing buffer px = round(stageCssSize * capped dpr)
+        drawingBufferSize: [s.canvasPixelW, s.canvasPixelH],
+        dpr: s.dpr,
+        rawDevicePixelRatio: s.rawDpr,
+        pageViewport: typeof window !== 'undefined'
+          ? [window.innerWidth, window.innerHeight]
+          : [0, 0],
+        visualViewport: typeof window !== 'undefined' && window.visualViewport
+          ? {
+              width: window.visualViewport.width,
+              height: window.visualViewport.height,
+              offsetTop: window.visualViewport.offsetTop,
+              scale: window.visualViewport.scale,
+            }
+          : null,
+        scrollY: s.scrollY,
+        contentHeight: s.contentHeight,
+        lastScrollSource: s.lastScrollSource,
+        pendingResizeSource: s.pendingSizeSource,
+        resizeTimerPending: s.resizeTimer !== null,
+        scrollRafPending: s.scrollRafId !== null,
+      },
       live,
       registry: this.#registry.getSnapshot(),
       stats: {
@@ -427,8 +500,14 @@ export class GlassRendererHost {
       // decides and performs the invalidation (only on real scene-layer change).
       if (plan.sceneChanged) {
         s.counters.registrySceneChanges += 1
-        r.clearBackdropBlurCache()
-        s.counters.registryCacheInvalidations += 1
+        try {
+          r.clearBackdropBlurCache()
+          s.counters.registryCacheInvalidations += 1
+        } catch (err) {
+          s.counters.registryCacheInvalidationErrors += 1
+          console.error('[glass-stage] scene cache invalidation failed:', err)
+          throw err
+        }
       }
 
       s.registryAppliedElements = plan.elements.slice()
@@ -490,21 +569,84 @@ export class GlassRendererHost {
     s.dpr = r.dpr
   }
 
-  #attachResizeListeners() {
+  #attachEnvironmentListeners() {
     const s = this.#s
     if (typeof ResizeObserver !== 'undefined' && s.surface) {
-      s.resizeObserver = new ResizeObserver(() => this.#syncSize('resize-observer'))
+      // The Stage surface is the ONLY geometry source for renderer.resize().
+      s.resizeObserver = new ResizeObserver(() => this.#scheduleSizeSync('surface-resize'))
       s.resizeObserver.observe(s.surface)
     }
-    if (typeof window !== 'undefined') {
-      s.windowResizeHandler = () => this.#syncSize('window-resize')
-      window.addEventListener('resize', s.windowResizeHandler, false)
+    if (typeof window === 'undefined') return
+
+    s.windowResizeHandler = () => this.#scheduleSizeSync('window-resize')
+    window.addEventListener('resize', s.windowResizeHandler, false)
+    s.orientationChangeHandler = () => this.#scheduleSizeSync('orientationchange')
+    window.addEventListener('orientationchange', s.orientationChangeHandler, false)
+
+    s.windowScrollHandler = () => this.#syncScroll('scroll')
+    window.addEventListener('scroll', s.windowScrollHandler, { passive: true, capture: false })
+
+    // visualViewport is diagnostic/measurement only: a keyboard or address
+    // bar change there does NOT by itself prove Stage CSS size changed.
+    const vv = window.visualViewport
+    if (vv) {
+      s.visualViewportHandler = () => {
+        s.counters.visualViewportEvents += 1
+        this.#scheduleSizeSync('visual-viewport')
+        this.#syncScroll('visual-viewport')
+      }
+      if (typeof vv.addEventListener === 'function') {
+        vv.addEventListener('resize', s.visualViewportHandler, { passive: true })
+      } else if (typeof vv.addListener === 'function') {
+        vv.addListener(s.visualViewportHandler)
+      }
     }
+
+    const docEl = document.documentElement
+    if (typeof ResizeObserver !== 'undefined' && docEl) {
+      s.contentResizeObserver = new ResizeObserver(() => this.#syncScroll('content-resize'))
+      s.contentResizeObserver.observe(docEl)
+      if (document.body && document.body !== docEl) {
+        s.contentResizeObserver.observe(document.body)
+      }
+    }
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      s.contentMutationObserver = new MutationObserver(() => {
+        s.counters.contentMutationEvents += 1
+        this.#syncScroll('dom-mutation')
+      })
+      s.contentMutationObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['style', 'class', 'hidden'],
+      })
+    }
+    this.#refreshDprWatch()
+  }
+
+  #scheduleSizeSync(source) {
+    const s = this.#s
+    if (s.disposed || s.failed || !s.initialized || !s.renderer) return
+    s.counters.resizeRequests += 1
+    s.pendingSizeSource = source
+    if (s.resizeTimer !== null) clearTimeout(s.resizeTimer)
+    s.resizeTimer = setTimeout(() => {
+      s.resizeTimer = null
+      const pending = s.pendingSizeSource || source
+      s.pendingSizeSource = null
+      s.counters.resizeDebouncedCalls += 1
+      this.#syncSize(pending)
+    }, this.#options.resizeDebounceMs)
   }
 
   #syncSize(source) {
     const s = this.#s
     if (s.disposed || s.failed || !s.initialized || !s.renderer) return
+    if (typeof window !== 'undefined') {
+      s.rawDpr = Number(window.devicePixelRatio) || 1
+    }
     const size = this.#measure()
     if (!(size.width > 0) || !(size.height > 0)) return
     this.#applyResize(size.width, size.height, source)
@@ -515,10 +657,16 @@ export class GlassRendererHost {
     const r = s.renderer
     if (!r || s.disposed || s.failed || !s.initialized) return
     if (!(width > 0) || !(height > 0)) return
+    const rawDpr = typeof window !== 'undefined' ? Number(window.devicePixelRatio) || 1 : 1
+    s.rawDpr = rawDpr
     const nextDpr = computeDpr(this.#options.maxDpr)
     const sizeChanged = width !== s.cssW || height !== s.cssH
     const dprChanged = nextDpr !== s.dpr
-    if (!sizeChanged && !dprChanged) return
+    if (!sizeChanged && !dprChanged) {
+      s.counters.resizeSkippedUnchanged += 1
+      this.#refreshDprWatch()
+      return
+    }
     try {
       if (dprChanged) {
         s.dpr = nextDpr
@@ -527,9 +675,90 @@ export class GlassRendererHost {
       s.counters.rendererResizeCalls += 1
       r.resize(width, height)
       this.#captureRendererGeometry()
+      this.#refreshDprWatch()
+      // cssHeight affects scrollY clamping; re-apply after a real resize.
+      this.#syncScroll('resize')
     } catch (err) {
       this.#fail('resize', err)
     }
+  }
+
+  #refreshDprWatch() {
+    const s = this.#s
+    if (typeof window === 'undefined') return
+    const raw = Number(window.devicePixelRatio) || 1
+    if (s.dprMediaQuery && s.dprWatchRaw === raw) return
+    if (s.dprMediaQuery) {
+      if (s.dprChangeHandler && typeof s.dprMediaQuery.removeEventListener === 'function') {
+        s.dprMediaQuery.removeEventListener('change', s.dprChangeHandler)
+      } else if (s.dprChangeHandler && typeof s.dprMediaQuery.removeListener === 'function') {
+        s.dprMediaQuery.removeListener(s.dprChangeHandler)
+      }
+      s.dprMediaQuery = null
+      s.dprChangeHandler = null
+    }
+    if (typeof window.matchMedia !== 'function') return
+    s.dprWatchRaw = raw
+    s.dprMediaQuery = window.matchMedia(`(resolution: ${raw}dppx)`)
+    s.dprChangeHandler = () => {
+      s.counters.dprChangeEvents += 1
+      this.#scheduleSizeSync('dpr-change')
+      this.#refreshDprWatch()
+    }
+    if (typeof s.dprMediaQuery.addEventListener === 'function') {
+      s.dprMediaQuery.addEventListener('change', s.dprChangeHandler)
+    } else if (typeof s.dprMediaQuery.addListener === 'function') {
+      s.dprMediaQuery.addListener(s.dprChangeHandler)
+    }
+  }
+
+  /** Coalesce native scroll / DOM height changes into one rAF apply. */
+  #syncScroll(source) {
+    const s = this.#s
+    if (s.disposed || s.failed || !s.initialized || !s.renderer) return
+    s.counters.scrollSyncRequests += 1
+    s.pendingScrollSource = source
+    if (s.scrollRafId !== null) return
+    if (typeof requestAnimationFrame !== 'function') {
+      this.#applyScroll(source)
+      return
+    }
+    s.scrollRafId = requestAnimationFrame(() => {
+      s.scrollRafId = null
+      s.counters.scrollSyncFrames += 1
+      this.#applyScroll(s.pendingScrollSource || source)
+    })
+  }
+
+  #applyScroll(source) {
+    const s = this.#s
+    const r = s.renderer
+    if (!r || s.disposed || s.failed || !s.initialized || !r.setScrollY || !r.setContentHeight) return
+    const docEl = typeof document !== 'undefined' ? document.documentElement : null
+    const body = typeof document !== 'undefined' ? document.body : null
+    const contentHeight = Math.max(
+      Number(docEl && docEl.scrollHeight) || 0,
+      Number(body && body.scrollHeight) || 0,
+      Number(typeof window !== 'undefined' ? window.innerHeight : 0) || 0,
+    )
+    const rawScrollY = typeof window !== 'undefined'
+      ? Number(window.scrollY !== undefined ? window.scrollY : window.pageYOffset) || 0
+      : 0
+    const scrollY = Math.max(0, rawScrollY)
+    let changed = false
+    if (s.contentHeight === null || contentHeight !== s.contentHeight) {
+      s.contentHeight = contentHeight
+      r.setContentHeight(contentHeight)
+      s.counters.setContentHeightCalls += 1
+      changed = true
+    }
+    if (s.scrollY === null || scrollY !== s.scrollY) {
+      s.scrollY = scrollY
+      r.setScrollY(scrollY)
+      s.counters.setScrollYCalls += 1
+      changed = true
+    }
+    if (changed) s.lastScrollSource = source
   }
 
   #handleContextLost(event) {
@@ -558,23 +787,64 @@ export class GlassRendererHost {
   #teardown() {
     const s = this.#s
 
-    // 1. Remove listeners / observers created by this Host.
-    if (s.resizeObserver) {
-      try {
-        s.resizeObserver.disconnect()
-      } catch (e) {
-        // Ignore: teardown must continue.
-      }
-      s.resizeObserver = null
+    // 1. Cancel pending work and remove every listener/observer this Host owns.
+    if (s.resizeTimer !== null) {
+      clearTimeout(s.resizeTimer)
+      s.resizeTimer = null
     }
-    if (s.windowResizeHandler && typeof window !== 'undefined') {
-      window.removeEventListener('resize', s.windowResizeHandler, false)
-      s.windowResizeHandler = null
+    if (s.scrollRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(s.scrollRafId)
+      s.scrollRafId = null
+    }
+    for (const key of ['resizeObserver', 'contentResizeObserver', 'contentMutationObserver']) {
+      if (s[key]) {
+        try {
+          s[key].disconnect()
+        } catch (e) {
+          // Ignore: teardown must continue.
+        }
+        s[key] = null
+      }
+    }
+    if (typeof window !== 'undefined') {
+      if (s.windowResizeHandler) {
+        window.removeEventListener('resize', s.windowResizeHandler, false)
+        s.windowResizeHandler = null
+      }
+      if (s.orientationChangeHandler) {
+        window.removeEventListener('orientationchange', s.orientationChangeHandler, false)
+        s.orientationChangeHandler = null
+      }
+      if (s.windowScrollHandler) {
+        window.removeEventListener('scroll', s.windowScrollHandler, false)
+        s.windowScrollHandler = null
+      }
+      const vv = window.visualViewport
+      if (vv && s.visualViewportHandler) {
+        if (typeof vv.removeEventListener === 'function') {
+          vv.removeEventListener('resize', s.visualViewportHandler)
+        } else if (typeof vv.removeListener === 'function') {
+          vv.removeListener(s.visualViewportHandler)
+        }
+        s.visualViewportHandler = null
+      }
+      if (s.dprMediaQuery && s.dprChangeHandler) {
+        if (typeof s.dprMediaQuery.removeEventListener === 'function') {
+          s.dprMediaQuery.removeEventListener('change', s.dprChangeHandler)
+        } else if (typeof s.dprMediaQuery.removeListener === 'function') {
+          s.dprMediaQuery.removeListener(s.dprChangeHandler)
+        }
+        s.dprMediaQuery = null
+        s.dprChangeHandler = null
+        s.dprWatchRaw = null
+      }
     }
     if (s.canvas && s.contextLostHandler) {
       s.canvas.removeEventListener('webglcontextlost', s.contextLostHandler, false)
       s.contextLostHandler = null
     }
+    s.pendingSizeSource = null
+    s.pendingScrollSource = null
 
     // 2. Dispose the renderer (also cancels its internal rAFs) and drop the
     //    reference. A lost context can make delete* calls fail; never let

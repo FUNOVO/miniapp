@@ -1037,3 +1037,20 @@ TabBar.vue（保留）
 | Context Lost 竞态 | Host 提交前除状态守卫外，额外检测 `gl.isContextLost()`；即使 `webglcontextlost` 事件尚未异步派发，也立即进入 `context-lost` 清理并拒绝提交 | 覆盖同 tick 内注册后同步 loseContext 的时序；初始化失败/Context Lost 后注册表 flush 结果为 blocked，不调用 renderer API |
 | 调试探针 | `window.__glassStage.snapshot()` 自动包含 `registry` 快照与 live 的 `elementIds/buttonStateIds/toggleGroupIds/toggleGroupSummary/fgTextureIds/fgDirtyIds/elFboCacheIds/blurCacheKeys/useBlurCache` | 仍为 DEV 只读探针，不暴露 renderer/gl，不构成业务 API；Vue provide/inject 句柄待 S1-C/S3 首个适配器接入 |
 | §15 前置检查清单状态 | 第 7、8 项（元素注册表最小接口 / 批量合并与清理）已在 S1-B 范围内验证并补充上述差异；第 11 项仅落地所有权边界与 scene 变化清缓存，R-26 策略未实现 | 仅追加状态说明；原表历史记录保留；S1 整体尚未完成，未进入 S1-C/S2 |
+
+---
+
+## 第十二轮修订说明（S1-C 实施后追加；历史审计结论保留）
+
+> 本节为第十二轮实施 S1-C 后的追加修订，不修改/不删除前文历史结论。实施细节见 `migration-docs/13-s1-c-viewport-scroll-lifecycle.md`，数值见 `migration-docs/qa/s1-c-tests.txt`。
+
+| 项 | 第十二轮实际情况 | 对本文的说明 |
+|---|---|---|
+| 坐标与滚动（§7） | 按 vendor 真实接口实现：`setScrollY(window.scrollY)`、`setContentHeight(max(scrollHeight, innerHeight))`；scroll 元素有效 y=`rect.y-scrollY`；Stage fixed top:0，因此 DOM 文档坐标与 renderer 坐标一致 | §7.1/§7.2 定义已由源码与直接 Renderer 验证（scroll:true y=250→150 @scrollY=100；fixed 不变；clamp=contentHeight-cssHeight） |
+| 尺寸/DPR（§7.3/Q4/Q6/Q7） | 100ms 尾部防抖；`matchMedia('(resolution: Xdppx)')` 监听 DPR；DPR 上限仍为 2；visualViewport 只触发 Stage 实测，不直接 resize | §7.3 中“防抖/待实现验证”在桌面实现并验证；地址栏/键盘/iOS 行为仍 `[待真机验证]`，未用桌面模拟替代 |
+| 内容高度（§7.3） | `ResizeObserver(documentElement/body)` + `MutationObserver(body)` + rAF 合并；内容变化时调用 `setContentHeight()`；普通滚动仅 `setScrollY()` | §15 第 5 项落地；不触发 setElements/FBO 重建 |
+| Vue 服务（§4.2/§4.3） | App.vue provide 稳定 `GLASS_STAGE_SERVICE`；GlassStage 绑定受限 API（register/update/unregister/getRegistrySnapshot/getStatus）；卸载/失败/Context Lost 后不可用 | 组件注入句柄已落地但本轮无业务 owner；renderer/context/canvas 仍不外露；DEV 探针仍只快照 |
+| 注册表数据所有权 | 注册边界最小深拷贝 plain 对象/数组/原始值，拒绝 DOM/函数/循环引用；提交与 applied 快照均为独立副本；`getSnapshot()` 不暴露内部 | 第十二轮审查发现的对象共享问题已闭环；S1-B 排序/批量/冲突/回滚/toggle 清理保持不变 |
+| R-26（§8.5/D5） | **已复现、未修复**：两个场景玻璃+滚动+内容变化时，第二个玻璃命中旧 `scene_*` 缓存；交换顺序后命中跟随第二个元素；给出帧首统一滚动标志的最小 patch 方案 | S3 硬门禁仍关闭；本轮未修改 `useBlurCache`、未全局关闭 blur cache、未新增 vendor patch |
+| 提交副作用顺序（§8.5.6） | setElements 失败可回滚元素表；toggle 清理失败局部隔离；缓存清理失败可回滚元素表但已发生的 group/cache 副作用不可完整回滚 | 不宣称原子事务；详细顺序与计数见文档 13 §7.3 与 QA §七 |
+| §15 前置检查清单状态 | 第 4、5、7、8、10、11、12 项在本轮范围内进一步验证/落地；第 1、2、3、6、9、13 项仍沿用 S1-A/B 结果 | 仅追加状态说明；原表历史记录保留；S2/S3 未开始 |
