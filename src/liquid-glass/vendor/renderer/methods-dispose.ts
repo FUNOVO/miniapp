@@ -152,5 +152,11 @@ export const disposeMethods = {
     gl.deleteProgram(this.elFboCompositeProgram)
     gl.deleteProgram(this.elFboCropProgram)
     gl.deleteBuffer(this.quadBuffer)
+    // [LOCAL PATCH S8 — see vendor/VENDOR.md §3.2] dummyTex (the 1×1
+    // transparent texture created in the constructor at index.ts:1038) was
+    // never deleted here, leaking one texture per disposed renderer.
+    // Measured in P0 (create/delete counters): textures 23/22 before this fix.
+    if (this.dummyTex) gl.deleteTexture(this.dummyTex)
+    this.dummyTex = null
   },
 } as const

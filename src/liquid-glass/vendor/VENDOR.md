@@ -37,6 +37,7 @@
 |---|---|---|---|
 | S1 | — | 无修改（与上游 `diff -r` 一致） | — |
 | S2 | `renderer/methods-wallpaper.ts` | 见 §3.1（M2 补丁：抽出 `uploadWallpaper()` + 新增 `loadWallpaperFromSource()`） | `methods-wallpaper.ts:29-66` 原 `loadWallpaper` 实现 |
+| S8 | `renderer/methods-dispose.ts` | 见 §3.2（释放 `dummyTex`，修复上游 dispose 漏删 1 张纹理） | `renderer/index.ts:1038` 创建、`methods-dispose.ts:16-155` 原 dispose 未删除 |
 
 ### 3.1 S2 补丁（M2：纹理注入）
 
@@ -57,6 +58,18 @@
   - 尺寸优先级：显式 `w/h` → `source.width/height` → `source.naturalWidth/Height`
   - 之后走同一 `uploadWallpaper()`（内部已调用 `requestRender()`，调用方不得重复调用）
 - 详细 diff 存放在 `vendor/VENDOR-PATCH-S2.diff`（由 `git diff` 生成，仅包含该方法文件）。
+
+### 3.2 S8 补丁（dispose 释放 `dummyTex`）
+
+- **发现**：P0 S8 用 `WebGLRenderingContext.prototype` 的 create/delete 计数器实测"重建渲染器"（旧实例 dispose + 新实例构造），结果为 texture `23/22`、framebuffer `19/19`、program `20/20`、buffer `1/1` —— 唯一净差 +1 张纹理。
+- **源码定位**：构造函数在 `renderer/index.ts:1038` 创建 `this.dummyTex = gl.createTexture()`（1×1 透明纹理，用于绑定未使用的 sampler 单元），但 `methods-dispose.ts` 的 `dispose()` 从未删除它。
+- **修复**：在 `methods-dispose.ts` 的 `dispose()` 末尾补 2 行：
+  ```ts
+  if (this.dummyTex) gl.deleteTexture(this.dummyTex)
+  this.dummyTex = null
+  ```
+- 不改变任何渲染行为；仅补齐销毁时对已创建资源的释放。
+- diff 存放在 `vendor/VENDOR-PATCH-S8.diff`。修复后同一计数实验为 texture `23/23`（净差 0）。
 
 ## 4. 上游已知问题（来自 `worklog.md` 阅读结论）
 

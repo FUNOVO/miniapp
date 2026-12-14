@@ -17,6 +17,7 @@ const paused = ref(false)
 const phase = ref(0)
 const mode = ref('A1')
 const pressInfo = ref({ pressed: false, pressure: 0 })
+const canvasKey = ref(0)
 
 let host = null
 let pattern = null
@@ -109,6 +110,10 @@ function onPointer(evt) {
 }
 
 function onReady(h) {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
   host = h
   const r = h.renderer
 
@@ -140,12 +145,24 @@ function togglePause() {
   paused.value = !paused.value
 }
 
+function rebuildRenderer() {
+  // Remount GlassLabCanvas with a new key: old instance is unmounted
+  // (host.dispose() + observers/listeners cleaned) before a new renderer is
+  // constructed.
+  canvasKey.value += 1
+}
+
 function toggleMode() {
   mode.value = mode.value === 'A1' ? 'A2' : 'A1'
   applyElements()
 }
 
 function onDisposed(state) {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+  activePointerId = null
   disposedState.value = state
   console.log('[glass-lab] disposed state:', state)
 }
@@ -171,7 +188,7 @@ onBeforeUnmount(() => {
     <TopBar title="Liquid Glass Lab" sub="P0 独立运行验证" back />
 
     <div class="lab-body">
-      <GlassLabCanvas @ready="onReady" @disposed="onDisposed" @error="onError" @pointer="onPointer" />
+      <GlassLabCanvas :key="canvasKey" @ready="onReady" @disposed="onDisposed" @error="onError" @pointer="onPointer" />
 
       <p v-if="lastError" class="lab-error">{{ lastError }}</p>
 
@@ -181,6 +198,9 @@ onBeforeUnmount(() => {
         </button>
         <button class="lab-btn" type="button" @click="toggleMode">
           采样路径: {{ mode === 'A1' ? 'A1 壁纸' : 'A2 场景' }}
+        </button>
+        <button class="lab-btn" type="button" @click="rebuildRenderer">
+          重建渲染器
         </button>
         <span class="lab-hint">纹理 phase: {{ phase }}</span>
       </div>

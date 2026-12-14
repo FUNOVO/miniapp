@@ -22,6 +22,8 @@
 > ③ 删除两条脆弱判断（`renderGlassElementPass.toString()` 含 `uRefractionAmount`、原型方法数 `>= 80`），改为：关键方法存在 + DevTools 断点调用栈进入原版文件 + 原版 Program 链接成功 + 实际折射效果（§9.1）。
 > ④ `readPixels` 降级为可选辅助，并补全 framebuffer 绑定、读取时机、CSS/设备像素换算、WebGL 左下原点与 `fboH - 1 - cy`（§9.2、U-5）。
 > ⑤ 同步修正 `03` §3.1 第 4 条：`setElements()` 后不需要调用 `setInteractiveValue()`，仅 toggle/tab 等需要。
+>
+> **实施与验收结果见 `07-p0-acceptance-record.md`**（S1–S8 全部通过）。
 
 ---
 
