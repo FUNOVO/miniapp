@@ -1,29 +1,75 @@
 <script setup>
-import { ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import TopBar from '../components/TopBar.vue'
 import GlassLabCanvas from '../liquid-glass/components/GlassLabCanvas.vue'
+import { createTestPattern } from '../liquid-glass/adapter/test-pattern.js'
+import { LiquidGlassRenderer } from '../liquid-glass/vendor/renderer/index.ts'
 
 const router = useRouter()
 
 const info = ref(null)
+const wallpaperInfo = ref(null)
 const lastError = ref('')
 const disposedState = ref(null)
+const paused = ref(false)
+const phase = ref(0)
 
-function goHome() {
-  router.replace('/')
+let host = null
+let pattern = null
+let timer = null
+
+const TICK_MS = 500 // 2 Hz
+
+function readWallpaperInfo() {
+  const r = host && host.renderer
+  if (!r) return null
+  return {
+    ready: r.wallpaperReady,
+    size: [...r.wallpaperSize],
+    version: r.wallpaperVersion,
+    phase: pattern ? pattern.getPhase() : -1,
+  }
 }
 
-function onReady(host) {
-  const snapshot = host.inspect()
-  info.value = snapshot
-  console.log('[glass-lab] renderer ready:', snapshot)
-  if (snapshot.programCount !== 19 || snapshot.linkedProgramCount !== 19) {
-    console.error(
-      '[glass-lab] program check FAILED:',
-      snapshot.programs.filter((p) => !p.exists || !p.linked),
-    )
+function tick() {
+  if (!host || !pattern || paused.value) return
+  pattern.update()
+  phase.value = pattern.getPhase()
+  // loadWallpaperFromSource() performs the full state update AND calls
+  // requestRender() internally — do NOT call requestRender() again.
+  host.renderer.loadWallpaperFromSource(pattern.canvas)
+  wallpaperInfo.value = readWallpaperInfo()
+}
+
+function onReady(h) {
+  host = h
+  const r = h.renderer
+
+  // Pattern sized to the stage aspect so coverUv() maps ~1:1 (no crop).
+  const aspect = r.cssWidth > 0 && r.cssHeight > 0 ? r.cssWidth / r.cssHeight : 1
+  const pw = 512
+  const ph = Math.max(64, Math.round(pw / aspect))
+  pattern = createTestPattern({ width: pw, height: ph })
+
+  r.loadWallpaperFromSource(pattern.canvas)
+  wallpaperInfo.value = readWallpaperInfo()
+  info.value = h.inspect()
+  console.log('[glass-lab] renderer ready:', info.value)
+  console.log('[glass-lab] wallpaper injected:', wallpaperInfo.value)
+
+  window.__glassLab = {
+    host: h,
+    renderer: r,
+    LiquidGlassRenderer,
+    getPattern: () => pattern,
   }
+
+  timer = setInterval(tick, TICK_MS)
+}
+
+function togglePause() {
+  paused.value = !paused.value
 }
 
 function onDisposed(state) {
@@ -34,6 +80,16 @@ function onDisposed(state) {
 function onError(err) {
   lastError.value = String(err && err.message ? err.message : err)
 }
+
+onBeforeUnmount(() => {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+  delete window.__glassLab
+  host = null
+  pattern = null
+})
 </script>
 
 <template>
@@ -44,6 +100,13 @@ function onError(err) {
       <GlassLabCanvas @ready="onReady" @disposed="onDisposed" @error="onError" />
 
       <p v-if="lastError" class="lab-error">{{ lastError }}</p>
+
+      <div class="lab-toolbar">
+        <button class="lab-btn" type="button" @click="togglePause">
+          {{ paused ? '恢复图案' : '暂停图案' }}
+        </button>
+        <span class="lab-hint">纹理 phase: {{ phase }}</span>
+      </div>
 
       <section v-if="info" class="card lab-card">
         <h2>Renderer 信息</h2>
@@ -56,6 +119,16 @@ function onError(err) {
           <dt>DPR</dt><dd>{{ info.dpr }}</dd>
           <dt>Canvas (device px)</dt><dd>{{ info.canvasPixelSize.join(' × ') }}</dd>
           <dt>FBO</dt><dd>{{ info.fboSize.join(' × ') }}</dd>
+        </dl>
+      </section>
+
+      <section v-if="wallpaperInfo" class="card lab-card">
+        <h2>纹理</h2>
+        <dl class="lab-grid">
+          <dt>wallpaperReady</dt><dd>{{ wallpaperInfo.ready }}</dd>
+          <dt>wallpaperSize</dt><dd>{{ wallpaperInfo.size.join(' × ') }}</dd>
+          <dt>wallpaperVersion</dt><dd>{{ wallpaperInfo.version }}</dd>
+          <dt>phase</dt><dd>{{ wallpaperInfo.phase }}</dd>
         </dl>
       </section>
     </div>
@@ -75,6 +148,23 @@ function onError(err) {
 .lab-error {
   color: var(--danger);
   font-size: 13px;
+}
+.lab-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.lab-btn {
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-size: 13px;
+  color: var(--ink);
+}
+.lab-hint {
+  font-size: 12px;
+  color: var(--muted);
 }
 .lab-card {
   padding: 14px;
