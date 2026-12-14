@@ -54,6 +54,19 @@ export const backgroundMethods = {
    *  (never composited with elements) — used by the blur cache. */
   renderBackground(this: LiquidGlassRenderer) {
     const gl = this.gl
+    if (this.transparentCanvas) {
+      // [LOCAL PATCH S2A — see vendor/VENDOR.md §3.8] Transparent stage mode:
+      // clear the scene FBO to (0,0,0,0) instead of painting a wallpaper /
+      // solid background. The canvas then stays transparent wherever nothing
+      // was drawn, so a global stage can overlay a DOM page without hiding it.
+      // A fullscreen wallpaper must NOT be used in this mode (it would make
+      // the canvas opaque again).
+      this.bindFBO(this.fboA)
+      gl.disable(gl.SCISSOR_TEST)
+      gl.clearColor(0, 0, 0, 0)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+      return
+    }
     this.bindFBO(this.fboA)
     gl.disable(gl.BLEND)
     if (this.backgroundColor) {

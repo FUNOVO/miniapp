@@ -6,6 +6,7 @@ import { SLOTS } from '../data/library'
 import { isSeatTaken, loadAllSeats, loadAnnouncements, loadMeta, loadMine, phaseOf, store } from '../stores/booking'
 import { shouldPopup, suppressNotice, suppressedIds } from '../lib/notice'
 import { addDays, formatDayCN, minutesOf, todayISO } from '../lib/time'
+import { useGlassSceneCard } from '../liquid-glass/adapter/use-glass-scene-card.js'
 
 const now = ref(Date.now())
 const noticeOpen = ref(false)
@@ -94,6 +95,21 @@ const nextReservation = computed(() => {
     .sort((a, b) => `${a.date} ${a.start}`.localeCompare(`${b.date} ${b.start}`))
   return upcoming[0] || null
 })
+
+// S2-A: the "今日空闲座位 / 开放区域 / 天可预约" strip is the first real
+// business card whose visual surface is drawn by the global WebGL stage
+// (ownerId `home:quick-stats:*`). The DOM keeps the numbers/labels; the
+// background + shadow are handed over to the renderer while the card is
+// registered, and the original CSS card comes back if the stage is unavailable.
+const quickStatsRef = ref(null)
+useGlassSceneCard(quickStatsRef, {
+  sceneOwnerId: 'home:quick-stats:scene',
+  glassOwnerId: 'home:quick-stats:glass',
+  cornerRadius: 18,
+  // --bg of the page shell (#f4f6f3) — the surface the glass refracts.
+  backdropColor: [244 / 255, 246 / 255, 243 / 255, 1],
+  backdropPadding: 8,
+})
 </script>
 
 <template>
@@ -126,7 +142,7 @@ const nextReservation = computed(() => {
     </section>
 
     <div class="home-body">
-      <div class="quick-stats card">
+      <div ref="quickStatsRef" class="quick-stats card">
         <div>
           <b>{{ totalFree }}</b>
           <span>{{ preview.label }}空闲座位</span>
@@ -355,6 +371,14 @@ const nextReservation = computed(() => {
   padding: 15px 6px;
   text-align: center;
   border-radius: 18px;
+}
+
+/* S2-A: while the card surface is rendered by the global WebGL stage, the DOM
+   hands over its background + shadow (the stage draws both). When the stage is
+   unavailable the attribute is removed and the original CSS card is restored. */
+.quick-stats[data-glass-scene='on'] {
+  background: transparent;
+  box-shadow: none;
 }
 
 .quick-stats > div {

@@ -43,6 +43,7 @@
 | S1-E | `renderer/methods-render-background.ts` | 见 §3.5（R-31：solid 背景路径解绑纹理单元 0，消除帧缓冲/纹理反馈回路导致 draw 被丢弃） | `methods-render-background.ts` 的 `backgroundColor` 分支不重绑纹理单元，而上一帧末尾的 `drawCopy(curTex)` 把场景纹理留在单元 0 |
 | S1-E | `renderer/index.ts`、`methods-elements.ts`、`methods-render-glass-backdrop.ts`、`methods-scroll.ts`、`methods-wallpaper.ts` | 见 §3.6（R-21：scene 模糊缓存条目带 scene 内容版本，内容变化即失效） | scene key `scene_<id>_<qRadius>_<k|g>` 不含内容版本，旧条目在滚动停止后会被重新命中 |
 | S1-F | `renderer/index.ts`、`methods-elements.ts`、`methods-dirty.ts`、`methods-animation.ts` | 见 §3.7（S1-F：场景签名改为整份配置规范化 + 运行期状态依赖表面） | S1-E 的签名只覆盖少数字段，`enterProgress`/`scroll`/`text.maxLines` 等未纳入 |
+| S2-A | `renderer/index.ts`、`methods-render.ts`、`methods-render-background.ts` | 见 §3.8（S2-A：可选透明画布 + 透明 Scene 清屏，用于全局 Stage 叠加在 DOM 页面之上） | 上游 context 固定 `alpha:false`，canvas 不透明；`render()` 无背景时早退，无法只绘制局部玻璃 |
 
 ### 3.1 S2 补丁（M2：纹理注入）
 
@@ -191,6 +192,35 @@
   （正确但有成本，需在 S2 真实规模下评估）；规范化签名开销随元素数线性增长（当前元素数个位数，实测无感知）。
 - **差异文件**：本轮相对上一提交的差异 → `vendor/VENDOR-PATCH-S1F.diff`（161 行）；
   当前 vendor 相对上游的**全量**差异（S2 / S8 / S1-B / S1-D / S1-E / S1-F）→ `vendor/VENDOR-DIFF-UPSTREAM.diff`（488 行）。
+
+### 3.8 S2-A 补丁（可选透明画布 + 透明 Scene 清屏）
+
+> 用途：让**全局 Stage**（全视口 canvas）叠加在 DOM 页面之上时，只在绘制了玻璃元素的区域不透明，
+> 其余区域保持透明，从而可以只迁移一张真实卡片而不遮挡整页。
+
+- **修改点 1 — `index.ts` 构造函数**：`constructor(canvas, options = {})` 新增可选参数
+  `options.alpha`。`alpha === true` 时：`this.transparentCanvas = true`，并以
+  `getContext('webgl', { alpha: true, premultipliedAlpha: true, ... })` 创建 context；
+  默认（`alpha !== true`）保持上游的 `alpha:false / premultipliedAlpha:false`，
+  因此**旧用户（P1-2 底栏 canvas、P0 lab 页）行为完全不变**。
+  - `premultipliedAlpha: true` 的原因：元素着色器输出的是**预乘**颜色（`vec4(rgb*alpha, alpha)`），
+    透明画布必须以预乘方式合成，否则边缘发黑。
+  - 新增实例字段 `transparentCanvas = false`。
+- **修改点 2 — `methods-render.ts`**：`render()` 的早退条件增加 `&& !this.transparentCanvas`，
+  即透明模式下即使没有壁纸/背景色也继续渲染（否则永远没有帧）。
+- **修改点 3 — `methods-render-background.ts`**：`renderBackground()` 在 `transparentCanvas` 时
+  不再填充壁纸/纯色背景，而是把 scene FBO 清为 `(0,0,0,0)`（`gl.clearColor(0,0,0,0)` + `gl.clear`），
+  使 canvas 在未绘制区域保持透明。
+  - 透明模式下**不应**再注入全屏壁纸：那会让 canvas 重新变成不透明并盖住页面。
+  - 最终 blit 使用的 `COPY_FRAGMENT_SHADER` 本就是 `gl_FragColor = texture2D(uTexture, uv)`，
+    会保留 alpha，无需额外改动。
+- **不改动**：不改 Shader 源码、不改元素/玻璃参数、不改 `useBlurCache`、不改缓存 key、不改绘制顺序、
+  不改任何公开方法签名之外的行为；不引入新依赖。
+- **行为边界**：透明模式仅供“Scene-only”的全局舞台使用（元素 + 局部背景表面）；
+  独立壁纸采样路径（`wallpaper_*` 缓存）在该模式下不适用。
+- **差异文件**：本轮相对上一提交的差异 → `vendor/VENDOR-PATCH-S2A.diff`（79 行）；
+  当前 vendor 相对上游的**全量**差异（S2 / S8 / S1-B / S1-D / S1-E / S1-F / S2-A）
+  → `vendor/VENDOR-DIFF-UPSTREAM.diff`（552 行）。
 
 ## 4. 上游已知问题（来自 `worklog.md` 阅读结论）
 

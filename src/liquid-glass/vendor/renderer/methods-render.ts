@@ -84,7 +84,7 @@ export const renderMethods = {
     this.debugPefPasses.length = 0
     this.debugPlainRects.length = 0
 
-    if (!this.wallpaperReady && !this.backgroundColor) {
+    if (!this.wallpaperReady && !this.backgroundColor && !this.transparentCanvas) {
       this.perfMonitor.frameEnd()
       return
     }

@@ -1069,3 +1069,20 @@ TabBar.vue（保留）
 | 残留 R-21 | 滚动期间内容变化后缓存条目仍是旧内容，滚动停止后可能再次命中旧条目 | §8.5.6 的“注册表 scene 变化统一清缓存”已由 Host 实现（S1-C §7.1），本补丁不改变该行为；R-21 保持开放 |
 | 新发现（与本补丁无关） | 使用 `setBackgroundColor(...)` 而非 wallpaper 时，非玻璃 scene 元素（plain-rect）在首帧之后不再被重绘（`markAllDirty()` 后仍复现）；改用 wallpaper 路径则每帧正常重绘 | S2“页面表面进入 Scene”前必须单独定位，否则场景表面可能只在首帧可见；本轮不做额外 vendor 改动 |
 | S1 状态 | S1-A / S1-B / S1-C / S1-D 全部完成 | **S1 正式关闭**；下一轮进入 S2（页面背景、卡片、面板等视觉表面逐步进入 Scene）；S2/S3 本轮未开始 |
+
+---
+
+## 第十六轮修订说明（S2-A：首页首个真实玻璃卡片迁移后追加；历史审计结论保留）
+
+> 本节为第十六轮（S2-A）后的追加修订，不修改/不删除前文历史结论。实施细节见 `migration-docs/17-s2-a-home-card-migration.md`，数值与截图见 `migration-docs/qa/s2-a-home-card-tests.txt`、`migration-docs/qa/s2-a-home-*.png`。
+
+| 项 | 第十六轮实际情况 | 对本文的说明 |
+|---|---|---|
+| 首个真实卡片 | 首页 `.quick-stats.card`（今日空闲座位 / 开放区域 / 天可预约）迁入全局 Stage：两个 owner（`home:quick-stats:scene` layer=scene 背景表面 + `home:quick-stats:glass` layer=page-glass 玻璃体） | §8.2（S2 页面表面进入 Scene）的**第一个**真实落地；其余表面/卡片/页面未迁移 |
+| 采样来源 | 玻璃 `independentBackdrop:false`，缓存 key 前缀 `scene_…` → 采样 renderer 内部 Scene FBO；像素 [253,254,253,255] 与“白 0.86 × Scene 底色 #f4f6f3”自洽 | 符合 §6.2/§6.4 的 F4-B 方向：表面入 Scene、DOM 文字留上层；**DOM 文字不参与折射**的限制不变（§6.4.3） |
+| 层级调整（与 §6.2 的差异） | Stage 画布 z-index 由 0 改为 **1**；卡片所在 `.home-body` 为 z-index 2 | 画布透明、只画玻璃区域；z1 使迁移卡片仍能覆盖 hero（z-auto/z1）而 DOM 文字仍在画布之上。§6.2 原“z0 + page-layer z1”方案在“画布透明 + 卡片面由 WebGL 绘制”的新形态下被本轮方案取代 |
+| vendor 补丁 | 新增 S2-A：可选透明画布（`constructor(canvas,{alpha:true})` → `alpha:true/premultipliedAlpha:true`）+ 透明模式跳过 render 早退 + 透明模式 Scene 清屏为 (0,0,0,0) | 登记 `VENDOR.md` §3.8 与 `VENDOR-PATCH-S2A.diff`；默认参数保持上游不透明行为（旧底栏/P0 lab 不受影响） |
+| 滚动与注册 | 元素使用文档坐标 + `scroll:true`，滚动不触发 `setElements`（commitAttempts 保持 1）；离开首页即 unregister，返回即重新注册 | 与 §7.1/§7.2 的坐标与滚动约定一致；`ResizeObserver` + `window.resize` 负责尺寸变化重测 |
+| 失败回退 | Stage 初始化失败 / Context Lost → 卡片 DOM 恢复原 CSS（白底 + 原阴影），不再提交元素表 | 符合 §9.6（Stage 级 failed → 适配层回退 DOM） |
+| 已知限制 | 折射背景目前是扁平底色（视觉变化细微）；卡片顶部 30px 与 hero 重叠区背景非 hero 渐变；Stage 失败后注册表条目残留在失效 Host 内（无孤儿 GL 元素） | 需在 S2-B 迁入真实页面表面后复核；不宣称已解决 |
+| S2 状态 | S2-A 完成（1 张卡片）；S2-B（其它表面/卡片）未开始 | 本轮未迁移其它卡片/页面/TabBar，未改业务 API 与路由 |

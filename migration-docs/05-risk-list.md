@@ -57,6 +57,8 @@
 > **第十四轮更新（2026-12-14）**：S2 前置渲染正确性修复完成。**R-21 关闭**（renderer 级场景内容版本 `sceneContentVersion`，scene 缓存条目按版本失效，不清缓存、不关 `useBlurCache`、不改 key 格式）；**R-31 关闭**（solid 背景分支解绑纹理单元 0，消除帧缓冲/纹理反馈回路导致 plain-rect 的 draw 被丢弃）；**R-26 回归通过**（2/3 玻璃、交换顺序、静止命中、useBlurCache=true）。资源计数平衡、空闲无 rAF、`/home`→`/book` 回归正常。**S2 前置门禁通过，S2 本身未开始**；R-23/R-27/R-28/R-29/R-30 状态不变（真机项仍待验证）。详见 `15-s2-preflight-render-correctness.md`、`qa/s1-e-preflight-render-correctness.txt`、`vendor/VENDOR.md` §3.5/§3.6。
 >
 > **第十五轮更新（2026-12-14）**：按审查意见补齐 R-21 的**签名覆盖范围**（S1-F）：场景签名改为**整份元素配置的规范化序列化**（仅排除非视觉字段 `hitRect`/`id`），因此 `enterProgress`/`enterSafeProgress`/`enterStretchFactor`/`scroll`/`clipRect`/`text.maxLines`/`text.icon` 等所有影响像素的字段都会自动纳入；并新增两条运行期通道：表面被 `markElementDirty` 时、驱动表面的 toggle 组动画时自增版本。19 个字段用例逐项验证（影响像素 → 版本自增 + 缓存 miss；`hitRect` → 不失效），toggle track 动画 → 版本自增，玻璃元素变化 → 仍不失效（决策 4）。R-26 与静止命中回归通过。**S2 前置门禁维持通过，S2 仍未开始。** 详见 `16-scene-signature-coverage.md`、`qa/s1-f-scene-signature-coverage.txt`、`vendor/VENDOR.md` §3.7。
+>
+> **第十六轮更新（2026-12-14）**：**S2-A 完成**（首页 `.quick-stats.card` 迁入全局 Stage，玻璃采样内部 Scene FBO，缓存 key 前缀 `scene_`，像素 [253,254,253,255] 与 Scene 底色自洽；画布其余区域全透明）。新增 vendor 最小补丁 S2-A（可选透明画布 `alpha:true` + 透明 Scene 清屏，登记 `VENDOR.md` §3.8 / `VENDOR-PATCH-S2A.diff`）；Stage 画布 z-index 由 0 改为 1（卡片 DOM 文字仍在 `.home-body` z2 之上）。R-21/R-26/R-31 回归通过（卡片尺寸变化 → 版本自增 + 缓存重建；滚动不触发 setElements；plain-rect 表面逐帧存在）。R-24 方向仍为 F4-B，本轮落地首张卡片，**DOM 文字不参与折射**的限制不变；折射背景目前为扁平底色，视觉变化细微，需在 S2-B 迁入真实页面表面后复核。R-27/R-28/R-29/R-30 状态不变（真机项仍待验证）。详见 `17-s2-a-home-card-migration.md`、`qa/s2-a-home-card-tests.txt`。
 
 **R-21–R-30 状态与处理阶段（第九轮）**
 

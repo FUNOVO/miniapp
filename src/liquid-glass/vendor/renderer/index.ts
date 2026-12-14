@@ -979,8 +979,23 @@ export class LiquidGlassRenderer {
   /** The pressed scale for bottom tabs indicator (78f/56f in Kotlin). */
   static readonly TAB_PRESSED_SCALE = 78 / 56
 
-  constructor(canvas: HTMLCanvasElement) {
+  /** [LOCAL PATCH S2A — see vendor/VENDOR.md §3.8] True when the renderer was
+   *  created with a TRANSPARENT canvas (alpha:true). In that mode the scene FBO
+   *  is cleared to (0,0,0,0) instead of being filled with a wallpaper / solid
+   *  background, so the canvas stays transparent wherever no element was drawn
+   *  — required for a global stage whose canvas overlays a DOM page.
+   *  The element shaders output PREMULTIPLIED colour, so the context is
+   *  created with premultipliedAlpha:true in this mode. */
+  transparentCanvas = false
+
+  constructor(canvas: HTMLCanvasElement, options: { alpha?: boolean } = {}) {
     this.canvas = canvas
+    // [LOCAL PATCH S2A — see vendor/VENDOR.md §3.8] Opt-in transparent canvas.
+    // Default (options.alpha !== true) keeps the upstream opaque context
+    // (alpha:false / premultipliedAlpha:false) so existing users (the P1-2 tab
+    // bar canvas, the P0 lab page) are unaffected.
+    const transparent = options?.alpha === true
+    this.transparentCanvas = transparent
     // --- Power-conscious context attributes ---
     // powerPreference: 'low-power' — on dual-GPU laptops (macOS / Intel+NVIDIA)
     //   this prevents the browser from waking the discrete GPU just to render
@@ -1001,8 +1016,10 @@ export class LiquidGlassRenderer {
     //   cost on CPU rasterizers is severe. Do not re-add without hardware-
     //   acceleration verification.
     const gl = canvas.getContext('webgl', {
-      premultipliedAlpha: false,
-      alpha: false,
+      // [LOCAL PATCH S2A] A transparent canvas needs premultipliedAlpha:true
+      // because the element shaders output premultiplied colour (rgb * alpha).
+      premultipliedAlpha: transparent,
+      alpha: transparent,
       antialias: false,
       preserveDrawingBuffer: false,
       powerPreference: 'low-power',

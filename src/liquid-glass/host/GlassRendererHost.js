@@ -88,6 +88,10 @@ export class GlassRendererHost {
       surface: options.surface || null,
       maxDpr: options.maxDpr ?? 2,
       blurDownsample: options.blurDownsample ?? 4,
+      // S2-A: transparent stage canvas (alpha:true + premultiplied alpha).
+      // The scene FBO is cleared to (0,0,0,0) so the canvas only shows where
+      // elements were drawn — the DOM page stays visible underneath.
+      transparentCanvas: options.transparentCanvas === true,
       // Trailing debounce so address-bar animation / repeated visualViewport
       // notifications cannot rebuild all FBOs on every animation frame.
       resizeDebounceMs: Number.isFinite(options.resizeDebounceMs) && options.resizeDebounceMs >= 0
@@ -233,7 +237,9 @@ export class GlassRendererHost {
       s.counters.rendererCreateAttempts += 1
       let renderer = null
       try {
-        renderer = new LiquidGlassRenderer(canvas)
+        renderer = new LiquidGlassRenderer(canvas, {
+          alpha: this.#options.transparentCanvas,
+        })
       } catch (err) {
         s.counters.rendererCreateFailures += 1
         throw err
@@ -325,6 +331,35 @@ export class GlassRendererHost {
 
   getRegistrySnapshot() {
     return this.#registry.getSnapshot()
+  }
+
+  /**
+   * S2-A: read-only viewport geometry for scene adapters (plain data only —
+   * no renderer / gl / canvas objects are exposed).
+   * `stageRect` is the Stage surface rect in viewport CSS px; adapters convert
+   * DOM rects into Scene coordinates with it (see migration-docs/10 §7.1).
+   */
+  getViewport() {
+    const s = this.#s
+    let stageRect = null
+    if (s.surface && typeof s.surface.getBoundingClientRect === 'function') {
+      const rect = s.surface.getBoundingClientRect()
+      stageRect = {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      }
+    }
+    return {
+      stageRect,
+      dpr: s.dpr,
+      cssWidth: s.cssW,
+      cssHeight: s.cssH,
+      scrollY: s.scrollY,
+      contentHeight: s.contentHeight,
+      transparentCanvas: this.#options.transparentCanvas,
+    }
   }
 
   flushRegistry() {

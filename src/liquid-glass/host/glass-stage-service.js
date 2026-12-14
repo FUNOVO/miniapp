@@ -55,6 +55,10 @@ export function createGlassStageService(options = {}) {
       if (!api || !state.available) return null
       return api.getRegistrySnapshot()
     },
+    getViewport() {
+      if (!api || !state.available) return null
+      return api.getViewport()
+    },
     getStatus() {
       return {
         status: state.status,
@@ -72,6 +76,7 @@ export function createGlassStageService(options = {}) {
         update: (ownerId, elements) => host.update(ownerId, elements),
         unregister: (ownerId) => host.unregister(ownerId),
         getRegistrySnapshot: () => host.getRegistrySnapshot(),
+        getViewport: () => host.getViewport(),
       }
       setStatusFromSnapshot(state, host.snapshot())
     },

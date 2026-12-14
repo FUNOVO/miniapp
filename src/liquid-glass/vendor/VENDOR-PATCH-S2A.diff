@@ -1,0 +1,79 @@
+diff --git a/src/liquid-glass/vendor/renderer/index.ts b/src/liquid-glass/vendor/renderer/index.ts
+index 7c7ba42..8e40888 100644
+--- a/src/liquid-glass/vendor/renderer/index.ts
++++ b/src/liquid-glass/vendor/renderer/index.ts
+@@ -979,8 +979,23 @@ export class LiquidGlassRenderer {
+   /** The pressed scale for bottom tabs indicator (78f/56f in Kotlin). */
+   static readonly TAB_PRESSED_SCALE = 78 / 56
+
+-  constructor(canvas: HTMLCanvasElement) {
++  /** [LOCAL PATCH S2A — see vendor/VENDOR.md §3.8] True when the renderer was
++   *  created with a TRANSPARENT canvas (alpha:true). In that mode the scene FBO
++   *  is cleared to (0,0,0,0) instead of being filled with a wallpaper / solid
++   *  background, so the canvas stays transparent wherever no element was drawn
++   *  — required for a global stage whose canvas overlays a DOM page.
++   *  The element shaders output PREMULTIPLIED colour, so the context is
++   *  created with premultipliedAlpha:true in this mode. */
++  transparentCanvas = false
++
++  constructor(canvas: HTMLCanvasElement, options: { alpha?: boolean } = {}) {
+     this.canvas = canvas
++    // [LOCAL PATCH S2A — see vendor/VENDOR.md §3.8] Opt-in transparent canvas.
++    // Default (options.alpha !== true) keeps the upstream opaque context
++    // (alpha:false / premultipliedAlpha:false) so existing users (the P1-2 tab
++    // bar canvas, the P0 lab page) are unaffected.
++    const transparent = options?.alpha === true
++    this.transparentCanvas = transparent
+     // --- Power-conscious context attributes ---
+     // powerPreference: 'low-power' — on dual-GPU laptops (macOS / Intel+NVIDIA)
+     //   this prevents the browser from waking the discrete GPU just to render
+@@ -1001,8 +1016,10 @@ export class LiquidGlassRenderer {
+     //   cost on CPU rasterizers is severe. Do not re-add without hardware-
+     //   acceleration verification.
+     const gl = canvas.getContext('webgl', {
+-      premultipliedAlpha: false,
+-      alpha: false,
++      // [LOCAL PATCH S2A] A transparent canvas needs premultipliedAlpha:true
++      // because the element shaders output premultiplied colour (rgb * alpha).
++      premultipliedAlpha: transparent,
++      alpha: transparent,
+       antialias: false,
+       preserveDrawingBuffer: false,
+       powerPreference: 'low-power',
+diff --git a/src/liquid-glass/vendor/renderer/methods-render-background.ts b/src/liquid-glass/vendor/renderer/methods-render-background.ts
+index e43bdef..a9aa2dd 100644
+--- a/src/liquid-glass/vendor/renderer/methods-render-background.ts
++++ b/src/liquid-glass/vendor/renderer/methods-render-background.ts
+@@ -54,6 +54,19 @@ export const backgroundMethods = {
+    *  (never composited with elements) — used by the blur cache. */
+   renderBackground(this: LiquidGlassRenderer) {
+     const gl = this.gl
++    if (this.transparentCanvas) {
++      // [LOCAL PATCH S2A — see vendor/VENDOR.md §3.8] Transparent stage mode:
++      // clear the scene FBO to (0,0,0,0) instead of painting a wallpaper /
++      // solid background. The canvas then stays transparent wherever nothing
++      // was drawn, so a global stage can overlay a DOM page without hiding it.
++      // A fullscreen wallpaper must NOT be used in this mode (it would make
++      // the canvas opaque again).
++      this.bindFBO(this.fboA)
++      gl.disable(gl.SCISSOR_TEST)
++      gl.clearColor(0, 0, 0, 0)
++      gl.clear(gl.COLOR_BUFFER_BIT)
++      return
++    }
+     this.bindFBO(this.fboA)
+     gl.disable(gl.BLEND)
+     if (this.backgroundColor) {
+diff --git a/src/liquid-glass/vendor/renderer/methods-render.ts b/src/liquid-glass/vendor/renderer/methods-render.ts
+index efea031..319ca6b 100644
+--- a/src/liquid-glass/vendor/renderer/methods-render.ts
++++ b/src/liquid-glass/vendor/renderer/methods-render.ts
+@@ -84,7 +84,7 @@ export const renderMethods = {
+     this.debugPefPasses.length = 0
+     this.debugPlainRects.length = 0
+
+-    if (!this.wallpaperReady && !this.backgroundColor) {
++    if (!this.wallpaperReady && !this.backgroundColor && !this.transparentCanvas) {
+       this.perfMonitor.frameEnd()
+       return
+     }

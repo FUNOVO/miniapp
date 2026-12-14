@@ -19,10 +19,10 @@ const surfaceRef = ref(null)
 const status = ref('idle')
 const failurePhase = ref(null)
 
-// S1-A: the Stage must not paint a full-screen visual output yet (the canvas
-// is opaque alpha:false and page-layer is not migrated). `visible` stays false
-// so `.glass-stage` is `visibility:hidden`; S2/S3 will switch it on together
-// with page-layer z-order work. Geometry/position already follow doc 10.
+// S2-A: the Stage canvas is now TRANSPARENT (alpha:true) and only paints where
+// scene elements were drawn, so the DOM page stays visible underneath. The
+// canvas is revealed once the Stage is ready; before that (or after a failure)
+// the page is untouched.
 const visible = ref(false)
 
 let host = null
@@ -42,6 +42,9 @@ function publishProbe() {
 function onStateChange(snapshot) {
   status.value = snapshot.status
   failurePhase.value = snapshot.failurePhase
+  // The transparent canvas may be shown as soon as the Stage is ready; on
+  // failure the canvas is removed by the Host, so nothing is painted.
+  visible.value = snapshot.status === 'ready'
   updateGlassStageServiceStatus(props.service, snapshot)
   if (!import.meta.env.DEV) return
   if (snapshot.status === 'ready') {
@@ -69,6 +72,7 @@ onMounted(() => {
       surface: surfaceRef.value,
       maxDpr: 2,
       blurDownsample: 4,
+      transparentCanvas: true,
       onStateChange,
     })
     host.init()
@@ -134,7 +138,12 @@ onBeforeUnmount(() => {
   position: fixed;
   top: 0;
   left: 50%;
-  z-index: 0;
+  /* S2-A: z-index 1 (not 0). The canvas is transparent outside the migrated
+     card areas, but it must paint ABOVE the page's own positioned layers
+     (hero z-auto / z1) so a migrated card keeps covering them exactly like
+     the original DOM card did, while the card's DOM text stays on top
+     (.home-body is z-index 2). */
+  z-index: 1;
   width: min(100vw, 460px);
   height: 100vh;
   height: 100dvh;

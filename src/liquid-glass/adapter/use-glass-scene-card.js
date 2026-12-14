@@ -1,0 +1,203 @@
+import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { GLASS_STAGE_SERVICE } from '../host/glass-stage-service.js'
+
+// S2-A adapter: renders ONE real DOM card's visual surface with the global
+// WebGL stage.
+//
+// Design notes
+//  - Two registry owners are used because a registry entry has ONE layer:
+//      · sceneOwnerId  → layer 'scene'     : the page backdrop behind the card
+//                                          (the surface the glass refracts)
+//      · glassOwnerId  → layer 'page-glass': the glass body of the card itself
+//    The glass element uses independentBackdrop:false, so it samples the
+//    renderer's INTERNAL scene FBO (no DOM screenshot, no external texture).
+//  - Coordinates follow migration-docs/10 §7.1: the card is a scrolling page
+//    element, so its scene rect is stored in DOCUMENT coordinates and marked
+//    scroll:true — the renderer then derives the screen position as
+//    `rect.y - scrollY`, so scrolling needs no re-registration.
+//  - The DOM keeps the card's text/layout; the DOM background/shadow are
+//    handed over to the WebGL surface only while the element is registered
+//    (attribute `data-glass-scene="on"`). Removing the attribute restores the
+//    original CSS card — that is the fallback when the Stage is unavailable.
+
+const DEFAULT_HIGHLIGHT = {
+  mode: 0,
+  color: [1, 1, 1],
+  angle: Math.PI / 4,
+  falloff: 1,
+  alpha: 0.5,
+  widthDp: 0.5,
+}
+
+const DEFAULT_SHADOW = {
+  radius: 30,
+  alpha: 0.07,
+  offsetX: 0,
+  offsetY: 10,
+  color: [20 / 255, 42 / 255, 35 / 255],
+}
+
+export function useGlassSceneCard(elRef, options = {}) {
+  const service = inject(GLASS_STAGE_SERVICE, null)
+  const sceneOwnerId = options.sceneOwnerId
+  const glassOwnerId = options.glassOwnerId
+  const glassLayer = options.layer || 'page-glass'
+  const sceneLayer = options.sceneLayer || 'scene'
+  const backdropColor = options.backdropColor || [244 / 255, 246 / 255, 243 / 255, 1]
+  const backdropPadding = options.backdropPadding ?? 8
+  const cornerRadius = options.cornerRadius ?? 16
+  const surfaceColor = options.surfaceColor || [1, 1, 1, 0.86]
+
+  const active = ref(false)
+  let registered = false
+  let observer = null
+
+  function buildElements(viewport, rect) {
+    const x = rect.left - viewport.stageRect.left
+    const y = rect.top + (window.scrollY || 0) - viewport.stageRect.top
+    const w = rect.width
+    const h = rect.height
+
+    const backdrop = {
+      id: `${sceneOwnerId}:backdrop`,
+      kind: 'plain-rect',
+      rect: {
+        x: x - backdropPadding,
+        y: y - backdropPadding,
+        w: w + backdropPadding * 2,
+        h: h + backdropPadding * 2,
+      },
+      cornerRadius: cornerRadius + backdropPadding,
+      refractionHeight: 0,
+      refractionAmount: 0,
+      depthEffect: false,
+      chromaticAberration: false,
+      blurRadius: 0,
+      saturation: 1,
+      brightness: 0,
+      contrast: 1,
+      tintColor: [0, 0, 0, 0],
+      surfaceColor: [0, 0, 0, 0],
+      highlight: null,
+      outerShadow: null,
+      innerShadow: null,
+      label: '',
+      labelColor: [0, 0, 0, 1],
+      showChevron: false,
+      isInteractive: false,
+      scroll: true,
+      independentBackdrop: false,
+      plainRect: { color: backdropColor },
+    }
+
+    const glass = {
+      id: `${glassOwnerId}:glass`,
+      kind: 'glass-shape',
+      rect: { x, y, w, h },
+      cornerRadius,
+      refractionHeight: options.refractionHeight ?? 10,
+      refractionAmount: options.refractionAmount ?? -10,
+      depthEffect: false,
+      chromaticAberration: false,
+      blurRadius: options.blurRadius ?? 6,
+      saturation: 1,
+      brightness: 0,
+      contrast: 1,
+      tintColor: [0, 0, 0, 0],
+      surfaceColor,
+      highlight: { ...DEFAULT_HIGHLIGHT },
+      outerShadow: { ...DEFAULT_SHADOW },
+      innerShadow: null,
+      label: '',
+      labelColor: [0, 0, 0, 1],
+      showChevron: false,
+      isInteractive: false,
+      scroll: true,
+      // Sample the renderer's internal scene FBO (never a DOM screenshot).
+      independentBackdrop: false,
+    }
+
+    return { backdrop, glass }
+  }
+
+  function measure() {
+    const el = elRef.value
+    if (!el || !service || !service.available) return
+    const viewport = service.getViewport()
+    if (!viewport || !viewport.stageRect) return
+    const rect = el.getBoundingClientRect()
+    if (!(rect.width > 0) || !(rect.height > 0)) return
+    const { backdrop, glass } = buildElements(viewport, rect)
+    try {
+      if (!registered) {
+        service.register(sceneOwnerId, { layer: sceneLayer, elements: [backdrop] })
+        service.register(glassOwnerId, { layer: glassLayer, elements: [glass] })
+        registered = true
+      } else {
+        service.update(sceneOwnerId, [backdrop])
+        service.update(glassOwnerId, [glass])
+      }
+      el.setAttribute('data-glass-scene', 'on')
+      active.value = true
+    } catch (err) {
+      console.error('[glass-scene-card] scene registration failed:', err)
+      release()
+    }
+  }
+
+  /** Remove the WebGL surface and restore the plain DOM card. */
+  function release() {
+    const el = elRef.value
+    if (el) el.removeAttribute('data-glass-scene')
+    active.value = false
+    if (!registered) return
+    registered = false
+    if (!service) return
+    try {
+      service.unregister(sceneOwnerId)
+      service.unregister(glassOwnerId)
+    } catch (err) {
+      console.error('[glass-scene-card] scene unregistration failed:', err)
+    }
+  }
+
+  function onWindowResize() {
+    measure()
+  }
+
+  onMounted(() => {
+    measure()
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => measure())
+      if (elRef.value) observer.observe(elRef.value)
+      // The card's DOCUMENT position changes when content above it changes
+      // (e.g. the announcement bar appears) — that changes the body height, so
+      // observing the body catches those layout shifts.
+      if (typeof document !== 'undefined' && document.body) observer.observe(document.body)
+    }
+    if (typeof window !== 'undefined') window.addEventListener('resize', onWindowResize, false)
+  })
+
+  onBeforeUnmount(() => {
+    if (observer) {
+      observer.disconnect()
+      observer = null
+    }
+    if (typeof window !== 'undefined') window.removeEventListener('resize', onWindowResize, false)
+    release()
+  })
+
+  // The Stage may become available later (init) or fail later (context lost):
+  // re-register on availability, fall back to the DOM card when it is gone.
+  if (service) {
+    watch(
+      () => service.available,
+      (available) => {
+        if (available) measure()
+        else release()
+      },
+    )
+  }
+
+  return { active, measure, release }
+}
