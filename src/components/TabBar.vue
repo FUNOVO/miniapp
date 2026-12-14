@@ -28,6 +28,14 @@ function setTabRef(el, index) {
   if (node && typeof node.getBoundingClientRect === 'function') tabEls.value[index] = node
 }
 
+function onGlassError(payload) {
+  // Renderer init/texture/element/context failure: permanently fall back to
+  // the original DOM tab bar for this mount (canvas is removed by v-if).
+  if (!glassEnabled.value) return
+  glassEnabled.value = false
+  console.error('[glass-tabbar] disabled after renderer error:', payload)
+}
+
 function measure() {
   const nav = navEl.value
   if (!nav) return
@@ -70,7 +78,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <GlassTabBarCanvas v-if="glassEnabled && layout" :layout="layout" />
+    <GlassTabBarCanvas v-if="glassEnabled && layout" :layout="layout" @error="onGlassError" />
   </Teleport>
 
   <nav ref="navEl" class="tabbar" :class="{ 'tabbar--glass': glassEnabled }">

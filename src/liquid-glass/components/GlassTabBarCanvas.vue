@@ -7,8 +7,17 @@ const props = defineProps({
   layout: { type: Object, required: true },
 })
 
+const emit = defineEmits(['error'])
+
 const canvasRef = ref(null)
-const { ready } = useGlassTabBar(canvasRef, () => props.layout)
+const { ready } = useGlassTabBar(canvasRef, () => props.layout, {
+  onError: (err, phase) => {
+    emit('error', {
+      phase,
+      message: String((err && err.message) || err),
+    })
+  },
+})
 
 // Canvas is fixed and positioned from the MEASURED bar rect. It sits UNDER the
 // DOM tab bar (z 99 vs 100) and never receives pointer events.

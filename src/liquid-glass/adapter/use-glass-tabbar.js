@@ -171,10 +171,60 @@ export function createBackgroundTexture(cssW, cssH, dpr) {
  * `getLayout()` returns the MEASURED rects (or null); every change rebuilds the
  * texture and re-registers elements.
  */
-export function useGlassTabBar(canvasRef, getLayout) {
+export function useGlassTabBar(canvasRef, getLayout, options = {}) {
+  const { onError } = options
   const ready = ref(false)
   let host = null
   let lastLayoutKey = ''
+  let failed = false
+  let lostHandler = null
+
+  function detachContextLost() {
+    const canvas = canvasRef.value
+    if (canvas && lostHandler) canvas.removeEventListener('webglcontextlost', lostHandler)
+    lostHandler = null
+  }
+
+  function teardown() {
+    detachContextLost()
+    if (host) {
+      try {
+        host.dispose()
+      } catch (err) {
+        // A lost context can make delete* calls fail; never let disposal
+        // block the DOM fallback.
+        console.error('[glass-tabbar] dispose failed:', err)
+      }
+      host = null
+    }
+    ready.value = false
+    if (import.meta.env.DEV) delete window.__glassTabBar
+  }
+
+  /**
+   * Any init/render-path failure permanently disables this instance: dispose
+   * whatever was created, tell the parent to fall back to the DOM tab bar.
+   * (No automatic retry; a remount gets a fresh instance.)
+   */
+  function fail(err, phase) {
+    if (failed) return
+    failed = true
+    console.error(`[glass-tabbar] ${phase} failed, falling back to DOM tab bar:`, err)
+    const canvas = canvasRef.value
+    teardown()
+    // Drop the GL context so driver-side resources are reclaimed together with
+    // the canvas — including a texture created by the renderer right before a
+    // simulated upload failure (it never reached renderer.wallpaperTexture, so
+    // dispose() cannot delete it).
+    try {
+      const gl = canvas && (canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
+      const ext = gl && gl.getExtension('WEBGL_lose_context')
+      if (ext) ext.loseContext()
+    } catch (e) {
+      // Ignore: fallback must not depend on context teardown succeeding.
+    }
+    if (typeof onError === 'function') onError(err, phase)
+  }
 
   function layoutKey(layout) {
     if (!layout || !layout.bar) return ''
@@ -186,6 +236,7 @@ export function useGlassTabBar(canvasRef, getLayout) {
   }
 
   function apply(layout) {
+    if (failed) return
     const canvas = canvasRef.value
     if (!canvas || !layout || !layout.bar) return
     const { width, height } = layout.bar
@@ -195,40 +246,55 @@ export function useGlassTabBar(canvasRef, getLayout) {
     // duplicate (it would recreate the texture + FBOs for nothing).
     const key = layoutKey(layout)
     if (key && key === lastLayoutKey && host) return
-    lastLayoutKey = key
 
     const cssH = height + HEADROOM
-    if (!host) {
-      host = createRendererHost(canvas, { width, height: cssH })
-    } else {
-      host.resize(width, cssH)
-    }
+    let phase = 'init'
+    try {
+      if (!host) {
+        host = createRendererHost(canvas, { width, height: cssH })
+        // Context loss: stop using this renderer entirely and let the parent
+        // restore the DOM tab bar. (No automatic WebGL restore in P1.)
+        lostHandler = (event) => {
+          if (event && typeof event.preventDefault === 'function') event.preventDefault()
+          fail(new Error('WebGL context lost'), 'context-lost')
+        }
+        canvas.addEventListener('webglcontextlost', lostHandler, false)
+      } else {
+        phase = 'resize'
+        host.resize(width, cssH)
+      }
 
-    const dpr = host.renderer.dpr || 1
-    const texture = createBackgroundTexture(width, cssH, dpr)
-    // loadWallpaperFromSource() performs the full state update AND calls
-    // requestRender() internally — do NOT call requestRender() again.
-    host.renderer.loadWallpaperFromSource(texture)
+      phase = 'texture'
+      const dpr = host.renderer.dpr || 1
+      const texture = createBackgroundTexture(width, cssH, dpr)
+      // loadWallpaperFromSource() performs the full state update AND calls
+      // requestRender() internally — do NOT call requestRender() again.
+      host.renderer.loadWallpaperFromSource(texture)
 
-    const geom = computeTabBarGeometry(layout)
-    host.renderer.setElements(buildTabBarElements(geom))
-    // Tab state / element set changes can leave a stale scene blur cache
-    // (P0 finding). Safe to clear here; it is cheap for two static elements.
-    host.renderer.clearBackdropBlurCache()
+      phase = 'elements'
+      const geom = computeTabBarGeometry(layout)
+      host.renderer.setElements(buildTabBarElements(geom))
+      // Tab state / element set changes can leave a stale scene blur cache
+      // (P0 finding). Safe to clear here; it is cheap for two static elements.
+      host.renderer.clearBackdropBlurCache()
 
-    ready.value = true
+      lastLayoutKey = key
+      ready.value = true
 
-    if (import.meta.env.DEV) {
-      console.log('[glass-tabbar] ready', {
-        dpr,
-        fbo: [host.renderer.fboW, host.renderer.fboH],
-        wallpaper: host.renderer.wallpaperSize,
-        elements: host.renderer.buttonConfigs.map((e) => e.id),
-        container: geom.container,
-        indicator: geom.indicator,
-        tabW: geom.tabW,
-      })
-      window.__glassTabBar = { host, geom, layout }
+      if (import.meta.env.DEV) {
+        console.log('[glass-tabbar] ready', {
+          dpr,
+          fbo: [host.renderer.fboW, host.renderer.fboH],
+          wallpaper: host.renderer.wallpaperSize,
+          elements: host.renderer.buttonConfigs.map((e) => e.id),
+          container: geom.container,
+          indicator: geom.indicator,
+          tabW: geom.tabW,
+        })
+        window.__glassTabBar = { host, geom, layout }
+      }
+    } catch (err) {
+      fail(err, phase)
     }
   }
 
@@ -236,13 +302,22 @@ export function useGlassTabBar(canvasRef, getLayout) {
   onMounted(() => apply(getLayout()))
 
   onBeforeUnmount(() => {
+    failed = true
+    let state = null
     if (host) {
-      const state = host.dispose()
+      try {
+        state = host.dispose()
+      } catch (err) {
+        console.error('[glass-tabbar] dispose failed:', err)
+      }
       host = null
-      if (import.meta.env.DEV) console.log('[glass-tabbar] disposed', state)
     }
+    detachContextLost()
     ready.value = false
-    if (import.meta.env.DEV) delete window.__glassTabBar
+    if (import.meta.env.DEV) {
+      console.log('[glass-tabbar] disposed', state || { rafId: null, animRafId: null })
+      delete window.__glassTabBar
+    }
   })
 
   return { ready }

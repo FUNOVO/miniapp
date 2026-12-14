@@ -1,0 +1,57 @@
+P1-1 健壮性回退 · 测试记录（第六轮）
+浏览器：IDE 内置 Chromium（ANGLE / RTX 3050），DPR=1，页面 http://127.0.0.1:5173/
+注入方式：Page.addScriptToEvaluateOnNewDocument（测试后已移除，不残留在仓库）
+
+一、正常路径
+  canvas.glass-tabbar-canvas = 1；__glassTabBar 存在
+  nav padding-left = 40px；background = transparent；backdrop-filter = none
+  canvas 460×81.5，z=99；nav z=100
+  几何：container x36 y17 w388 h64；indicator x40 w126.67 y21 h56；tab0 中心差 0.00
+
+二、WebGL 初始化失败（getContext('webgl') 返回 null）
+  canvas.glass-tabbar-canvas = 0；全部 canvas = 0；__glassTabBar = undefined
+  nav padding-left = 10px / right = 10px
+  nav background = rgba(255,255,255,0.95)
+  nav backdrop-filter = blur(14px)；border-top 恢复 rgb(228,233,227)
+  nav class = "tabbar"（tabbar--glass 已移除）
+  控制台：
+    [glass-lab] LiquidGlassRenderer constructor failed: Error: WebGL not supported
+    [glass-tabbar] init failed, falling back to DOM tab bar
+    [glass-tabbar] disabled after renderer error: {phase:"init"}
+    [glass-tabbar] disposed {rafId:null, animRafId:null}
+  点击“选座” → URL #/book，router-link 正常
+
+三、纹理上传失败（texImage2D 对 HTMLCanvasElement 抛错）
+  canvas = 0；__glassTabBar = undefined；nav 恢复 10px / 白底 .95 / blur(14px)
+  控制台：
+    [glass-tabbar] texture failed, falling back to DOM tab bar:
+      Error: SIMULATED wallpaper upload failure
+    [glass-tabbar] disabled after renderer error: {phase:"texture"}
+  GL 计数：createTexture 19 / deleteTexture 18（差 1）
+    说明：该纹理由 renderer.uploadWallpaper 在 texImage2D 抛错前创建，未写入
+    wallpaperTexture，dispose 无法删除；回退路径已显式调用 WEBGL_lose_context，
+    随 canvas 丢弃由驱动回收。计数差为注入故障的已知现象，正常路径为 0 差。
+  framebuffer 17/17、program 19/19、buffer 1/1
+
+四、WebGL context lost（WEBGL_lose_context.loseContext()）
+  before: glass canvas=1，__glassTabBar 存在
+  after : canvas=0，__glassTabBar=undefined，nav 恢复 10px / 白底 .95 / blur(14px)，
+          class="tabbar"，gl.isContextLost()=true
+  控制台：
+    [glass-tabbar] context-lost failed, falling back to DOM tab bar:
+      Error: WebGL context lost
+    [glass-tabbar] disabled after renderer error: {phase:"context-lost"}
+    [glass-tabbar] disposed {rafId:null, animRafId:null}
+  无 dispose 异常、无残留监听（组件卸载时 removeEventListener）
+
+五、多次进入退出（修复后，正常路径）
+  3 轮 home ⇄ login，最终停在 login：
+    home: canvas=1, lab=true；login: canvas=0, lab=false（每轮一致）
+  GL 累计：texture 91/91，framebuffer 74/74，program 79/79，buffer 4/4（净差 0）
+  dispose 日志：rafId=null, animRafId=null
+
+六、边界说明
+  1. 失败后本实例不再重试，重新挂载（路由离开再回来）才会新建 renderer。
+  2. 回退只切 `tabbar--glass` 类并卸载 canvas，未改动 router-link / 业务数据。
+  3. context lost 不自动恢复（本轮明确不要求）。
+  4. 注入故障仅用于测试，未写入仓库代码。
