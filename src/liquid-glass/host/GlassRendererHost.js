@@ -1,9 +1,11 @@
 import { LiquidGlassRenderer } from '../vendor/renderer/index.ts'
+import { GlassElementRegistry } from './GlassElementRegistry.js'
 
-// S1-A: the ONLY manager of the application-level global renderer.
-// One Host owns exactly one canvas + WebGL context + LiquidGlassRenderer.
-// The renderer instance is kept in a private field and is NEVER exposed to
-// business components (see migration-docs/11-s1-a-global-glass-stage-foundation.md).
+// S1-A/S1-B: the ONLY manager of the application-level global renderer.
+// One Host owns exactly one canvas + WebGL context + LiquidGlassRenderer and
+// the single GlassElementRegistry. The renderer instance is kept in a private
+// field and is NEVER exposed to business components; components submit
+// elements only through register/update/unregister (see migration-docs/11 and 12).
 
 const PROGRAM_FIELDS = [
   'elementProgram',
@@ -72,6 +74,7 @@ function readProgramInfo(gl, renderer) {
 export class GlassRendererHost {
   #options
   #s
+  #registry
 
   constructor(options = {}) {
     this.#options = {
@@ -108,6 +111,9 @@ export class GlassRendererHost {
       initStartedAt: 0,
       readyAt: null,
       lastDispose: null,
+      // Last element table successfully passed to renderer.setElements().
+      // Kept for rollback if a later registry commit throws.
+      registryAppliedElements: [],
       counters: {
         initAttempts: 0,
         canvasCreated: 0,
@@ -124,8 +130,24 @@ export class GlassRendererHost {
         failures: 0,
         disposeCalls: 0,
         repeatedDisposeNoops: 0,
+        registryCommitAttempts: 0,
+        registrySetElementsCalls: 0,
+        registryCommitted: 0,
+        registryCommitBlocked: 0,
+        registryCommitFailures: 0,
+        registryRollbackCalls: 0,
+        registryRollbackSuccesses: 0,
+        registryRollbackFailures: 0,
+        registryToggleGroupRemovals: 0,
+        registryToggleGroupsRemoved: 0,
+        registryGroupCleanupErrors: 0,
+        registrySceneChanges: 0,
+        registryCacheInvalidations: 0,
       },
     }
+    this.#registry = new GlassElementRegistry({
+      commit: (plan) => this.#commitRegistryPlan(plan),
+    })
   }
 
   /**
@@ -240,6 +262,31 @@ export class GlassRendererHost {
     return this.snapshot()
   }
 
+  /**
+   * S1-B registry facade. Components only use these (never setElements()).
+   * Validation/conflict errors throw synchronously and leave state untouched;
+   * effective commits are batched per microtask and executed by the Host.
+   */
+  register(ownerId, config) {
+    return this.#registry.register(ownerId, config)
+  }
+
+  update(ownerId, elements) {
+    return this.#registry.update(ownerId, elements)
+  }
+
+  unregister(ownerId) {
+    return this.#registry.unregister(ownerId)
+  }
+
+  getRegistrySnapshot() {
+    return this.#registry.getSnapshot()
+  }
+
+  flushRegistry() {
+    return this.#registry.flush()
+  }
+
   /** Idempotent teardown. Never touches any other canvas/component. */
   dispose() {
     const s = this.#s
@@ -276,8 +323,32 @@ export class GlassRendererHost {
           wallpaperReady: !!r.wallpaperReady,
           backgroundColor: r.backgroundColor ? [...r.backgroundColor] : null,
           elementCount: Array.isArray(r.buttonConfigs) ? r.buttonConfigs.length : 0,
+          elementIds: Array.isArray(r.buttonConfigs) ? r.buttonConfigs.map((el) => el.id) : [],
+          buttonStateIds: r.buttonStates ? [...r.buttonStates.keys()] : [],
           toggleGroupCount: r.toggleStates ? r.toggleStates.size : 0,
+          toggleGroupIds: r.toggleStates ? [...r.toggleStates.keys()] : [],
+          toggleGroupSummary: r.toggleStates
+            ? Object.fromEntries(
+                [...r.toggleStates.entries()].map(([id, tg]) => [
+                  id,
+                  {
+                    fraction: tg.fraction,
+                    targetFraction: tg.targetFraction,
+                    pressProgress: tg.pressProgress,
+                    scaleX: tg.scaleX,
+                    scaleY: tg.scaleY,
+                    panelOffset: tg.panelOffset,
+                    isDragging: tg.isDragging,
+                  },
+                ]),
+              )
+            : {},
+          useBlurCache: !!r.useBlurCache,
+          fgTextureIds: r.fgTextures ? [...r.fgTextures.keys()] : [],
+          fgDirtyIds: r.fgDirtyIds ? [...r.fgDirtyIds] : [],
+          elFboCacheIds: r.elFboCache ? [...r.elFboCache.keys()] : [],
           blurCacheSize: r.backdropBlurCache ? r.backdropBlurCache.size : 0,
+          blurCacheKeys: r.backdropBlurCache ? [...r.backdropBlurCache.keys()] : [],
         }
       } catch (err) {
         live = { error: errorMessage(err) }
@@ -300,11 +371,83 @@ export class GlassRendererHost {
       glInfo: s.glInfo ? { ...s.glInfo } : null,
       programs: s.programs ? { ...s.programs } : null,
       live,
+      registry: this.#registry.getSnapshot(),
       stats: {
         ...s.counters,
         initDurationMs: s.readyAt !== null ? Math.round((s.readyAt - s.initStartedAt) * 100) / 100 : null,
         lastDispose: s.lastDispose ? { ...s.lastDispose } : null,
       },
+    }
+  }
+
+  /**
+   * Host-only commit point: the ONLY place that calls renderer.setElements().
+   * Runs after the registry has validated a complete merged table.
+   */
+  #commitRegistryPlan(plan) {
+    const s = this.#s
+    const gl = s.glRef || (s.renderer && s.renderer.gl)
+    const glLost = !!(gl && typeof gl.isContextLost === 'function' && gl.isContextLost())
+    if (glLost && !s.disposed && !s.failed && !s.contextLost && s.renderer) {
+      // Context lost synchronously (webglcontextlost event is dispatched
+      // asynchronously): enter the explicit invalid state immediately so a
+      // queued registry microtask can never submit to a dead renderer.
+      s.contextLost = true
+      s.counters.contextLostEvents += 1
+      this.#fail('context-lost', new Error('WebGL context lost'))
+    }
+    if (s.disposed || s.failed || s.contextLost || !s.initialized || !s.renderer) {
+      s.counters.registryCommitBlocked += 1
+      return { ok: false, blocked: true, reason: s.status }
+    }
+    const r = s.renderer
+    const previousElements = s.registryAppliedElements
+    s.counters.registryCommitAttempts += 1
+    s.counters.registrySetElementsCalls += 1
+    try {
+      r.setElements(plan.elements)
+
+      // D4: drop toggle group state only for groups no owner holds anymore.
+      for (const groupId of plan.removedGroupIds || []) {
+        s.counters.registryToggleGroupRemovals += 1
+        try {
+          if (typeof r.removeToggleGroup !== 'function') {
+            throw new Error('renderer.removeToggleGroup() is unavailable')
+          }
+          if (r.removeToggleGroup(groupId)) {
+            s.counters.registryToggleGroupsRemoved += 1
+          }
+        } catch (err) {
+          s.counters.registryGroupCleanupErrors += 1
+          console.error(`[glass-stage] toggle group cleanup failed (${groupId}):`, err)
+        }
+      }
+
+      // Cache ownership boundary: registry only flagged sceneChanged; Host
+      // decides and performs the invalidation (only on real scene-layer change).
+      if (plan.sceneChanged) {
+        s.counters.registrySceneChanges += 1
+        r.clearBackdropBlurCache()
+        s.counters.registryCacheInvalidations += 1
+      }
+
+      s.registryAppliedElements = plan.elements.slice()
+      s.counters.registryCommitted += 1
+      return { ok: true, applied: true }
+    } catch (err) {
+      s.counters.registryCommitFailures += 1
+      console.error('[glass-stage] registry commit failed:', err)
+      // Keep the previous valid element table in the renderer.
+      try {
+        s.counters.registryRollbackCalls += 1
+        r.setElements(previousElements.slice())
+        s.counters.registryRollbackSuccesses += 1
+      } catch (rollbackErr) {
+        s.counters.registryRollbackFailures += 1
+        console.error('[glass-stage] registry rollback failed:', rollbackErr)
+        this.#fail('registry-rollback', rollbackErr)
+      }
+      return { ok: false, error: err }
     }
   }
 
@@ -473,6 +616,7 @@ export class GlassRendererHost {
       s.canvas = null
       s.counters.canvasRemoved += 1
     }
+    s.registryAppliedElements = []
     s.initialized = false
   }
 

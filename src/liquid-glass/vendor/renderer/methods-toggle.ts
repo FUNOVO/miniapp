@@ -27,6 +27,11 @@ declare module './index' {
     setSliderDragPosition(groupId: string, fraction: number): void
     getToggleFraction(groupId: string): number
     getToggleTarget(groupId: string): number
+    /** [LOCAL PATCH S1B — see vendor/VENDOR.md §3.3] Remove one toggle group's
+     *  dynamic state (keyed by groupId). Returns true iff the group existed.
+     *  Scope: ONLY toggleStates.delete(groupId). Other groups, elements,
+     *  buttonStates, caches, GL resources and animation params are untouched. */
+    removeToggleGroup(groupId: string): boolean
   }
 }
 
@@ -280,5 +285,14 @@ export const toggleMethods = {
   /** Read the current target fraction (0..1) for a toggle group. */
   getToggleTarget(this: LiquidGlassRenderer, groupId: string): number {
     return this.toggleStates.get(groupId)?.targetFraction ?? 0
+  },
+
+  /** [LOCAL PATCH S1B — see vendor/VENDOR.md §3.3] Remove a single toggle
+   *  group's dynamic state. Idempotent: returns false when groupId is absent.
+   *  Does not touch any other group, element state, cache or scheduler state;
+   *  a later ensureToggleState(groupId, initialFraction) recreates the group
+   *  from scratch (preserving first-frame landing semantics). */
+  removeToggleGroup(this: LiquidGlassRenderer, groupId: string): boolean {
+    return this.toggleStates.delete(groupId)
   },
 }

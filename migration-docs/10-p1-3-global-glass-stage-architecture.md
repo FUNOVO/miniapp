@@ -1019,3 +1019,21 @@ TabBar.vue（保留）
 | 过渡期 Canvas 事实 | 因 P1-2 旧底栏按任务书保持原样，非 hideTab 路由同时存在 **2 个 Canvas / 2 个 Renderer**（Stage `#glass-stage` + 旧底栏 `glass-tabbar-canvas` z99）；`/login` 等 hideTab 路由仅 Stage 1 个 | 属 §8.1 F4-C 兼容过渡，D1 最终单 Canvas 目标不变；退出条件仍为 S3 迁移底栏并移除旧 canvas |
 | 调试探针 | `window.__glassStage`（DEV only）仅提供 `snapshot()` / `state` 只读调试信息；无 `window.__glassRenderer` | 符合 §4.3 硬约束；registry/帧计数待 S1-B/后续补充；不构成业务 API |
 | §15 前置检查清单状态 | 第 1、2、3、6、9、10、13 项已在 S1-A 范围内验证（见文档 11 §9）；第 4、5、7、8、11、12 项未开始 | 仅追加状态说明，原表“未开始”历史记录保留；S1 整体尚未完成，未进入 S2 |
+
+---
+
+## 第十一轮修订说明（S1-B 实施后追加；历史审计结论保留）
+
+> 本节为第十一轮实施 S1-B（全局元素注册表）后的追加修订，不修改/不删除前文历史审计结论。实施与验收细节见 `migration-docs/12-s1-b-element-registry.md` 与 `migration-docs/qa/s1-b-tests.txt`。
+
+| 项 | 第十一轮实际情况 | 对本文的说明 |
+|---|---|---|
+| 实施范围 | 仅授权并完成 **S1-B**：`GlassElementRegistry`（Host 唯一持有）+ 同 tick 批量合并 + Host 唯一 `setElements` 提交入口 + D4 按 groupId 移除 + 缓存所有权边界；**S1-C / S2 未开始** | 滚动同步、setContentHeight、Scene 控制、页面表面迁移、TabBar 迁移、显式 reinit 仍未实现 |
+| 新增路径 | 新增 `src/liquid-glass/host/GlassElementRegistry.js`；`GlassRendererHost.js` 增加注册表门面/提交/守卫；`GlassStage.vue` 未改（`snapshot()` 自动包含 `registry`） | §5.1 接口按实际实现收窄：`register(ownerId,{layer,elements,groupIds?})` / `update(ownerId,elements)` / `unregister(ownerId)` / `getSnapshot()` / `flush()`；`flush()` 不触碰 Renderer，由 Host 私有 commit 执行 setElements |
+| layer / seq / 冲突 | 固定 `scene0 / page-glass10 / fixed20 / overlay30`；同层按单调 `seq` 升序；`update` 不允许改 layer、不改 seq；重复 register / element id 冲突 / groupId 冲突抛错且原子保留旧状态；unregister 幂等；重新 register 获新 seq | 回答 §5.1/§13 中排序与重复注册问题；groupIds 由元素 6 个 groupId 字段推导，传入 `config.groupIds` 时必须与推导集合精确一致 |
+| D4 接口（Q2/D4） | 已落地最小 vendor patch：`methods-toggle.ts` 新增 `removeToggleGroup(groupId): boolean`（仅 `toggleStates.delete(groupId)`，幂等，返回是否存在）；已登记 `VENDOR.md` §3.3 与 `VENDOR-PATCH-S1B.diff` | 采用 §9.4.3 方案 B“移除单组”；未添加 `resetToggleGroup`（本轮无调用方）；unregister/update 去掉组引用后 Host 在 setElements 后清理对应组；真实 Renderer 验证首帧落位 `fraction=target=index, animRafId=null` 且其他组逐字段不变 |
+| 缓存所有权（D5/R-26） | 注册表不调用任何缓存 API，只记录 plan.sceneChanged（scene 层元素 canonical 签名变化）；Host 唯一入口在提交成功后对 sceneChanged 调用 `clearBackdropBlurCache()` 一次；未修改 `useBlurCache`（保持 true） | **R-26 仍未解决**，S3 前复现硬门禁不变；§8.5.6 的按场景策略、滚动/动画/多玻璃缓存规则仍未实现，本节仅落地所有权边界 |
+| setElements 副作用 | Host 每次提交所有 owner 合并排序后的完整表；其他 owner 的 `buttonStates/fgTextures/fgDirtyIds/elFboCache` 因 id 仍在表中而保留；提交失败回滚到上一次有效完整表并恢复注册表 applied 快照 | 验证了“单组件直接 setElements 会删除其他 owner 状态”的对照实验；组件不得直接调用 setElements 的约束已由接口隔离（renderer 私有） |
+| Context Lost 竞态 | Host 提交前除状态守卫外，额外检测 `gl.isContextLost()`；即使 `webglcontextlost` 事件尚未异步派发，也立即进入 `context-lost` 清理并拒绝提交 | 覆盖同 tick 内注册后同步 loseContext 的时序；初始化失败/Context Lost 后注册表 flush 结果为 blocked，不调用 renderer API |
+| 调试探针 | `window.__glassStage.snapshot()` 自动包含 `registry` 快照与 live 的 `elementIds/buttonStateIds/toggleGroupIds/toggleGroupSummary/fgTextureIds/fgDirtyIds/elFboCacheIds/blurCacheKeys/useBlurCache` | 仍为 DEV 只读探针，不暴露 renderer/gl，不构成业务 API；Vue provide/inject 句柄待 S1-C/S3 首个适配器接入 |
+| §15 前置检查清单状态 | 第 7、8 项（元素注册表最小接口 / 批量合并与清理）已在 S1-B 范围内验证并补充上述差异；第 11 项仅落地所有权边界与 scene 变化清缓存，R-26 策略未实现 | 仅追加状态说明；原表历史记录保留；S1 整体尚未完成，未进入 S1-C/S2 |

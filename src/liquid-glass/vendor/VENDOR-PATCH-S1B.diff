@@ -1,0 +1,28 @@
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-toggle.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-toggle.ts	2026-12-14 19:14:11.817960600 +0800
+@@ -27,6 +27,11 @@
+     setSliderDragPosition(groupId: string, fraction: number): void
+     getToggleFraction(groupId: string): number
+     getToggleTarget(groupId: string): number
++    /** [LOCAL PATCH S1B — see vendor/VENDOR.md §3.3] Remove one toggle group's
++     *  dynamic state (keyed by groupId). Returns true iff the group existed.
++     *  Scope: ONLY toggleStates.delete(groupId). Other groups, elements,
++     *  buttonStates, caches, GL resources and animation params are untouched. */
++    removeToggleGroup(groupId: string): boolean
+   }
+ }
+ 
+@@ -281,4 +286,13 @@
+   getToggleTarget(this: LiquidGlassRenderer, groupId: string): number {
+     return this.toggleStates.get(groupId)?.targetFraction ?? 0
+   },
++
++  /** [LOCAL PATCH S1B — see vendor/VENDOR.md §3.3] Remove a single toggle
++   *  group's dynamic state. Idempotent: returns false when groupId is absent.
++   *  Does not touch any other group, element state, cache or scheduler state;
++   *  a later ensureToggleState(groupId, initialFraction) recreates the group
++   *  from scratch (preserving first-frame landing semantics). */
++  removeToggleGroup(this: LiquidGlassRenderer, groupId: string): boolean {
++    return this.toggleStates.delete(groupId)
++  },
+ }

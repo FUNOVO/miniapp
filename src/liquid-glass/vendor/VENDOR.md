@@ -38,6 +38,7 @@
 | S1 | — | 无修改（与上游 `diff -r` 一致） | — |
 | S2 | `renderer/methods-wallpaper.ts` | 见 §3.1（M2 补丁：抽出 `uploadWallpaper()` + 新增 `loadWallpaperFromSource()`） | `methods-wallpaper.ts:29-66` 原 `loadWallpaper` 实现 |
 | S8 | `renderer/methods-dispose.ts` | 见 §3.2（释放 `dummyTex`，修复上游 dispose 漏删 1 张纹理） | `renderer/index.ts:1038` 创建、`methods-dispose.ts:16-155` 原 dispose 未删除 |
+| S1-B | `renderer/methods-toggle.ts` | 见 §3.3（新增最小方法 `removeToggleGroup(groupId): boolean`，仅按 groupId 删除单组 toggle 动态状态） | `renderer/index.ts:98` `toggleStates = new Map()`；原全 vendor 无 delete/clear 单组 API |
 
 ### 3.1 S2 补丁（M2：纹理注入）
 
@@ -70,6 +71,17 @@
   ```
 - 不改变任何渲染行为；仅补齐销毁时对已创建资源的释放。
 - diff 存放在 `vendor/VENDOR-PATCH-S8.diff`。修复后同一计数实验为 texture `23/23`（净差 0）。
+
+### 3.3 S1-B 补丁（D4：按 groupId 清理 toggle 状态）
+
+- **发现**：`toggleStates` 为 `Map<groupId, ToggleGroupState>`（`renderer/index.ts:98`），全 vendor 无按 groupId 删除/清空的公开 API；`setElements()` 移除元素只清理 `buttonStates` / `fgTextures` / `fgDirtyIds` / `elFboCache`（`methods-elements.ts:156-168`），`ensureToggleState` 对已存在 group 不重置 `fraction/targetFraction`（`methods-toggle.ts:96-100`）。常驻单例下，owner 注销后其 toggle 状态会永久残留（R-25 / `10` §9.4）。
+- **接口**：`removeToggleGroup(groupId: string): boolean`
+  - 位置：`renderer/methods-toggle.ts`，声明合并进 `LiquidGlassRenderer` 接口，并加入 `toggleMethods`（经 `index.ts` 既有 `Object.assign` 注册到原型）。
+  - 返回值：`true` 表示该 groupId 原先存在并已删除；`false` 表示不存在（幂等）。
+  - **清理**：仅 `this.toggleStates.delete(groupId)` 对应的单组动态状态（`fraction/targetFraction/fractionVelocity/pressProgress/pressVelocity/targetPress/scaleX/Y/velocity/.../panelOffset` 等整个 `ToggleGroupState` 对象随 Map 条目移除）。
+  - **不清理**：其他 group 的 `toggleStates` 条目与其字段；不执行 `toggleStates.clear()`；不动 `buttonStates`、`buttonConfigs`、`fgTextures`、`fgDirtyIds`、`elFboCache`、`backdropBlurCache`、FBO、program、buffer、shader 或任何 GL 资源；不重建 Renderer；不取消/新增 rAF（若被删组是唯一动画源，动画循环按既有逻辑在下一 tick 自然停止）；不调用 `requestRender()`（由注册表 `setElements` 提交及后续使用方按需触发）。
+  - **首帧落位**：删除后再次 `setTabSelected(groupId, index, tabsCount)` 会走 `ensureToggleState` 首次创建路径，`fraction = targetFraction = index`，`targetFraction === tabIndex` 时直接早退 → 不播放 0→index 动画，保留 P1-2 行为；不影响旧 P1-2 TabBar（它使用独立 Renderer 且从不调用该方法）。
+- diff 存放在 `vendor/VENDOR-PATCH-S1B.diff`。不修改任何 Shader、动画参数、渲染逻辑或其他方法。
 
 ## 4. 上游已知问题（来自 `worklog.md` 阅读结论）
 

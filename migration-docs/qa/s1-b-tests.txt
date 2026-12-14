@@ -1,0 +1,236 @@
+S1-B 全局 Glass Stage 元素注册表 · 验证记录（第十一轮）
+环境：IDE 内置 Chromium（ANGLE / NVIDIA RTX 3050 Laptop GPU, D3D11），WebGL 1.0，DPR=1，
+      视口 1280×756，dev server http://127.0.0.1:5173
+测试方式：
+  - Page.addScriptToEvaluateOnNewDocument 计数注入（仅测试期间，测试后已移除，不写入仓库）：
+    GL create/delete、getContext、WEBGL_lose_context、requestAnimationFrame、add/removeEventListener
+  - 浏览器控制台脚本动态 import Host / Registry / vendor Renderer / p0-elements / use-glass-tabbar
+  - 隔离 Host 测试前卸载 App（Stage 与旧底栏均 dispose 完成），使用临时隐藏 surface 360×240；
+    通过测试期内存 spy 包装 LiquidGlassRenderer.prototype.setElements / clearBackdropBlurCache / resize：
+      · 外部统计 setElements 调用次数、clearBackdropBlurCache 调用次数（不写入仓库）
+      · init 前 seed __qaSeed=[['g1',0.25],['g2',0.75]]，在 resize 后 ensureToggleState 预置两个 group
+  - 元素工厂复用 src/liquid-glass/adapter/p0-elements.js（makeP0Glass / makeP0BarTop，覆写 id/rect/groupId）
+说明：Stage 仍默认 visibility:hidden、不加载 wallpaper/backgroundColor；S1-B 不产生业务视觉。
+
+======================================================================
+一、隔离 Host + 注册表（真实 Renderer，宿主注册表门面）
+======================================================================
+0. 卸载 App 后基线
+   canvases=0；GL：texture 42/42、framebuffer 36/36、program 39/39、buffer 2/2、
+   loseContextCalls=1；rafActive=0
+1. Host init（预置 g1=0.25、g2=0.75）
+   status=ready；elementIds=[]；toggleGroupIds=['g1','g2']；
+   toggleGroupSummary={g1:{fraction:.25,targetFraction:.25,...}, g2:{fraction:.75,targetFraction:.75,...}}
+   registrySetElementsCalls=0；外部 setElements=0；useBlurCache=true
+2. 单 owner 注册（ownerA，layer=fixed，元素 a:knob，isToggleKnob.groupId=g1，groupIds=['g1']）
+   注册后同步检查（微任务前）：registry.dirty=true, scheduled=true, 外部 setElements=0, Host setEl=0
+   await 微任务后：
+     owners=[{ownerId:'ownerA', layer:'fixed', layerOrder:20, seq:1, elementIds:['a:knob'], groupIds:['g1']}]
+     elementIds=['a:knob']；appliedElementIds=['a:knob']；appliedGroupIds=['g1']
+     live.elementIds=['a:knob']；live.buttonStateIds=['a:knob']；live.toggleGroupIds=['g1','g2']
+     registry.lastFlush={status:'applied', elementIds:['a:knob'], removedGroupIds:[], changedOwners:['ownerA'], sceneChanged:false, elementTableChanged:true}
+     Host：registrySetElementsCalls=1, committed=1, blocked=0, failures=0, rollback=0,
+           sceneChanges=0, cacheInvalidations=0, rendererCreated=1, rendererDisposed=0
+     外部 setElements=1；外部 clearBackdropBlurCache=1（仅来自 init 时首次 resize 的 resizeFBOs，Host cacheInvalidations=0 证明 fixed 层注册未触发清缓存）
+3. 多 owner 同 tick 注册（B scene[2 元素]、C fixed、D overlay、E page-glass、T fixed 且 group g2）
+   同一同步 tick 注册 5 个 owner，await 一次微任务：
+     外部 setElements 累计 1→2（本次仅 +1）；Host setEl=2, committed=2
+     owners 排序：B(scene seq2) → E(page-glass seq5) → A(fixed seq1) → C(fixed seq3) → T(fixed seq6) → D(overlay seq4)
+     live.elementIds 与合并表一致：
+       ['b:scene1','b:scene2','e:glass','a:knob','c:glass','t:knob','d:glass']
+     lastFlush.sceneChanged=true, changedOwners=[B,C,D,E,T]
+     Host sceneChanges=1, cacheInvalidations=1；外部 clearBackdropBlurCache 累计 2（init 1 + 本次 1）
+4. 同 tick 多次 update 只触发一次有效 flush
+   ownerB 同 tick 内连续 update 两次（中间态 b:scene2 改色，最终态 b:scene1 改色）
+   外部 setElements 增量=1；Host setEl=3, committed=3；最终 live.elementIds 顺序不变；
+   sceneChanged=true → sceneChanges=2, cacheInvalidations=2
+5. 无变化不重复 setElements
+   ownerA 用 JSON 深拷贝（同内容新对象）update：
+     外部 setElements 增量=0；外部 clearBackdropBlurCache 增量=0
+     lastFlush.status='unchanged', reason='unchanged', changedOwners=[], elementTableChanged=false, sceneChanged=false
+     registry.counters.skippedUnchanged=1
+   手动 host.flushRegistry()：{status:'noop', applied:false, reason:'no-dirty'}；setElements 增量仍 0
+6. owner 更新
+   ownerC 从 c:glass → c:glass2：外部 setElements 增量=1；
+   live.elementIds=['b:scene1','b:scene2','e:glass','a:knob','c:glass2','t:knob','d:glass']（位置不变）
+   live.buttonStateIds 含新 c:glass2、不含旧 c:glass；其余 owner 元素与状态保留
+7. 校验/冲突失败（均抛 GlassRegistryError，已有 owner/渲染元素不变，且未触发 commit）
+   重复注册 ownerA：owner "ownerA" is already registered
+   跨 owner element id 冲突（ownerX 用 a:knob）：element id "a:knob" is already owned by owner "ownerA"
+   同 owner 重复 element id：duplicate element id "y:1" inside the same owner
+   groupId 冲突（ownerG 用 g1）：groupId "g1" is already owned by owner "ownerA"
+   config.groupIds 含未引用组：config.groupIds contains "g1" which is not referenced by any element
+   config.groupIds 漏引用组：config.groupIds is missing element-referenced groupId "g9"
+   非法 layer：invalid layer "nope" (expected one of: scene, page-glass, fixed, overlay)
+   非数组 elements：elements must be an array
+   缺 id：elements[0].id must be a non-empty string
+   update 未知 owner：owner "nope" is not registered
+   update 冲突（ownerA 试图使用 ownerC 的 c:glass2）：element id "c:glass2" is already owned by owner "ownerC"
+   ↑ update 冲突后 await：外部 setElements 增量=0；live.elementIds 与失败前完全一致；
+     owners 中 ownerA 仍只有 ['a:knob']；registry.counters.validationErrors=11；已提交状态未变
+8. layer / seq 规则
+   更新不改 seq/layer：ownerA 更新为同 id 新 rect 后 seq 仍=1、layer 仍=fixed
+   unregister 未知 owner：返回 false（不置脏、不提交）
+   unregister ownerC：返回 true；外部 setElements +1；live.elementIds 移除 c:glass2；
+   再次 unregister ownerC：返回 false（幂等，无提交）
+   重新 register ownerC（fixed，c:glass3）：获得新 seq=7（此前最大 seq=6，不复用）；
+     fixed 层顺序 A(seq1) → T(seq6) → C(seq7)，overlay D 仍最后
+     最终 live.elementIds=['b:scene1','b:scene2','e:glass','a:knob','t:knob','c:glass3','d:glass']
+9. toggle group 按 owner 清理（真实 Renderer，g1/g2 预置）
+   unregister ownerA 前：toggleGroupIds=['g1','g2']；g2={fraction:.75,targetFraction:.75,...}
+   unregister ownerA：返回 true；外部 setElements +1；
+     live.toggleGroupIds=['g2']；g2 状态逐字段完全不变（g2Same=true）；
+     live.elementIds 移除 a:knob，保留 B/E/T/C/D 的元素；
+     live.buttonStateIds 保留其余 5 个元素；
+     Host：registryToggleGroupRemovals=1, registryToggleGroupsRemoved=1；
+           rendererCreated=1, rendererDisposed=0（未重建 Renderer）
+   unregister ownerT（g2）：返回 true；toggleGroupIds=[]；toggleGroupSummary={}；
+     registryToggleGroupRemovals=2, registryToggleGroupsRemoved=2
+   最终：registrySetElementsCalls=9, committed=9, blocked=0, failures=0, rollback=0,
+         sceneChanges=2, cacheInvalidations=2
+10. 空闲 rAF
+    等待动画/首帧结束后：live.needsRedraw=false, rafId=null, animRafId=null
+    连续 900ms requestAnimationFrame 调用增量=0；active=0
+11. dispose 与资源平衡
+    status=disposed, disposed=true, rendererDisposed=1, canvasRemoved=1, contextDropRequests=1
+    相对 Host init 前基线增量：texture 18/18、framebuffer 17/17、program 19/19、buffer 1/1
+    dispose 后累计：texture 60/60、framebuffer 53/53、program 58/58、buffer 3/3；
+    loseContextCalls 1→2（1 次 App 卸载 + 1 次 Host dispose）
+
+======================================================================
+二、独立注册表测试（mock commit，验证提交失败回滚）
+======================================================================
+- 初始 register o1(scene,[e1]) → applied=['e1']
+- 注入 commit 返回 {ok:false,error:'injected commit failure'} 后 update o1→[e2]：
+    lastFlush.status='failed', error='injected commit failure'
+    注册表 entries 回滚为 ['e1']；appliedElementIds 仍 ['e1']；
+    counters: failedFlushes=1, rollbacks=1, commitAttempts=2, appliedFlushes=1
+    再 update o1→[e2]（正常）：applied=['e2']，entries=['e2']，appliedFlushes=2
+- 注入 commit 同步 throw 'boom' 后 update o1→[e3]：
+    status='failed', error='boom'；entries/applied 均回滚保持 ['e2']；failedFlushes=2, rollbacks=2
+- 同 tick 注册 o2 fixed[f1]、o3 page-glass[p1]、o4 overlay[v1]：
+    commit 次数增量=1；applied=['e2','p1','f1','v1']；owners 顺序 [o1,o3,o2,o4]
+    last commit 的 sceneChanged=false（无 scene 层变更）
+
+======================================================================
+三、真实 Renderer 层 D4 与整表替换副作用验证
+======================================================================
+1. removeToggleGroup 按组清理 / 其他组不受影响 / 首帧落位
+   构造 Renderer + 底栏两元素（tabbar-container / tabbar-indicator）+ 另一组 other(fraction .6)
+   other 置自定义值 pressProgress=.2, scaleX=1.1, scaleY=.9, velocity=.05（立即对比）
+   setTabSelected('tabbar',0,3)：新建 fraction=0, target=0, animRafId=null（首帧落位）
+   setTabSelected('tabbar',1,3)：target=1, animRafId=27（开始弹簧动画）
+   调用 removeToggleGroup('tabbar') → 返回 true：
+     toggleStates.has('tabbar')=false；groups=['other']；
+     other 全部字段与调用前完全一致（otherSameImmediately=true）；
+     buttonStates=2、elements=['tabbar-container','tabbar-indicator']、useBlurCache=true 均不变
+   恢复 other 为静止值并等待 2 帧：animRafId=null, rafId=null（被删组不再驱动动画，循环自然停止）；
+     hasTabbar=false；other 保持 .6/0/1/1/0
+   再次 removeToggleGroup('tabbar')=false；removeToggleGroup('never-existed')=false（幂等）
+   重新 setTabSelected('tabbar',2,3)：
+     新状态 fraction=2, targetFraction=2, fractionVelocity=0, pressProgress=0, targetPress=0
+     animRafId=null, rafId=null（首帧直接落位，无 0→2 动画）
+     groups=['other','tabbar']；other 字段不变；buttonStates=2；元素列表不变；useBlurCache=true
+2. setElements 整表替换副作用对照（真实 Renderer）
+   setElements([se:a1, se:b])；把 se:b 的 buttonState 改为
+     interactiveValue=.42, pressProgress=.33, targetInteractiveValue=.42
+   合并表替换（模拟注册表行为）setElements([se:a2, se:b])：
+     elements=['se:a2','se:b']；buttonStates=['se:b','se:a2']；
+     se:b 状态对象保持同一引用且值 .42/.33/.42 保留；se:a1 已移除、se:a2 新增
+   直接单组件替换 setElements([se:b])：
+     elements=['se:b']；buttonStates=['se:b']；se:a1 对应状态被移除
+     → 证明若组件直接提交自己的数组会删掉其他 owner 的 buttonStates/纹理/缓存，
+       因此必须由注册表提交合并完整表
+3. 资源
+   两次直接 Renderer 测试 dispose 后：GL 增量 texture 36/36、framebuffer 34/34、
+   program 38/38、buffer 2/2；loseContextCalls 增量 0（Renderer 已显式 delete 全部资源）
+
+======================================================================
+四、初始化失败 / Context Lost 后注册表不向失效 Renderer 提交
+======================================================================
+1. Host 初始化失败（getContext 对 #glass-stage 返回 null）
+   init()=false；status=failed, failurePhase=renderer, canvasAttached=false；
+   registry 初始 owners=0 / elementIds=[] / lastFlush=null
+   失败后 register ownerF(scene, f:scene)：
+     status=failed；registry.elementIds=['f:scene']；appliedElementIds=[]
+     lastFlush={status:'blocked', reason:'failed'}
+     Host：registrySetElementsCalls=0, committed=0, blocked=1, failures=0
+     registry.counters: commitAttempts=1, blockedFlushes=1, appliedFlushes=0
+   随后 unregister ownerF：entries=[]，applied=[]，setEl=0，blocked=1
+   dispose() → status=disposed，无异常
+2. 正常注册后 Context Lost（#glass-stage loseContext + 异步事件）
+   init ready；register ownerC(fixed,[c:glass]) → applied=['c:glass'], setEl=1
+   loseContext 后 150ms：status=context-lost, failed=true, contextLost=true,
+     canvasAttached=false, live=null, rendererCreated=1, rendererDisposed=1,
+     registrySetElementsCalls=1, appliedElementIds=['c:glass']
+   此后 update ownerC([c:glass2]) + register ownerD(overlay,[d:glass]) 同 tick：
+     最终 entries=['c:glass2','d:glass']；applied 仍=['c:glass']；
+     lastFlush={status:'blocked', reason:'context-lost'}；
+     registrySetElementsCalls 仍=1（增量 0）；blocked +1；committed 仍=1；
+     rendererCreated=1, rendererDisposed=1（未重建）
+   unregister ownerC：entries=['d:glass']；applied 仍 ['c:glass']；setEl=1；blocked=2
+   dispose() → status=disposed，无异常
+3. 同一 tick 内先 register 再立即 loseContext（事件尚未派发）
+   返回的 gl.isContextLost() 已为 true；Host 提交入口检测到后立即 #fail('context-lost') 清理
+   register ownerP(scene,[p:scene]) 后同步检查：dirty=true, scheduled=true, setEl=0
+   loseContext 后 200ms：
+     status=context-lost, failurePhase=context-lost, failed/contextLost=true, canvasAttached=false
+     registry.entries=['p:scene']，appliedElementIds=[]
+     lastFlush={status:'blocked', reason:'context-lost'}
+     registrySetElementsCalls=0, committed=0, blocked=1, contextLostEvents=1
+     rendererCreated=1, rendererDisposed=1；rafActive=0
+   dispose() → status=disposed，无异常
+   （说明：首版实现在该时序下曾因 webglcontextlost 事件异步而在微任务提交了一次
+     setElements；已在 Host 提交入口加入 gl.isContextLost() 即时检测后通过本项复测。）
+
+======================================================================
+五、现有应用与 P1-2 回归（最终页面流程）
+======================================================================
+1. 页面/Stage/旧底栏（Stage 集成注册表后）
+   initial #/：page=home；Stage ready, initAttempts=1, rendererCreated=1, rendererDisposed=0,
+     setEl=0, registryOwners=0, registryEls=[]；canvases=[glass-stage, glass-tabbar-canvas]；
+     nav=tabbar tabbar--glass；tabFraction={0,0}
+   点击底栏“选座”→ #/book：page=book；tabFraction 采样 {fraction≈0.498, target=1}（弹簧中）；
+     Stage 仍 ready/initAttempts=1；canvases 2；nav glass
+   写入测试 token（library-booking:token / user）→ #/mine：page=mine；
+     tabFraction={fraction:2,target:2}；Stage 仍 ready/created=1/disposed=0；canvases 2
+   点击“首页”→ #/：page=home；tabFraction 采样 {≈0.517,target:0}；Stage 仍 ready
+   清空 localStorage → #/login：page=login；canvases=[glass-stage]（TabBar 卸载）；
+     nav=null；Stage 仍 ready/initAttempts=1/created=1/disposed=0
+   返回 #/：page=home；canvases 2；tabFraction={0,0}
+2. 应用卸载（unmount）
+   unmountError=null；canvases=0；__glassStage/__glassTabBar 均为 undefined；rafActive=0
+   GL before：texture 104/62、framebuffer 58/22、program 59/20、buffer 3/1、lose=0
+   GL after ：texture 104/104、framebuffer 58/58、program 59/59、buffer 3/3、lose=1
+   监听 add/remove 全部成对：window:resize ×3、#glass-stage:webglcontextlost ×1、
+     canvas:webglcontextlost ×2
+3. Stage 初始化失败（qaFail=stagewebgl：仅 #glass-stage getContext 返回 null）
+   stageState=failed, status=failed, failurePhase=renderer, canvasCreated=1 removed=1,
+     stageCanvas=false；canvases=[glass-tabbar-canvas]；tabCanvas=true, tabReady=true,
+     nav=tabbar tabbar--glass, padding-left=40px
+   registry={owners:0, elementIds:[], lastFlush:null}；registrySetElementsCalls=0
+   点击“选座”→ #/book，page=book，tabCanvas=true，Stage 仍 failed
+4. Stage Context Lost（正常加载后对 #glass-stage loseContext）
+   before：status=ready, setEl=0, registryOwners=0
+   after：status=context-lost, failed=true, contextLost=true, canvasAttached=false,
+     stageCanvas=false, tabCanvas=true, tabReady=true, rendererCreated=1, rendererDisposed=1,
+     registry={owners:0, elementIds:[], appliedElementIds:[], lastFlush:null}；
+     registrySetElementsCalls=0, blocked=0
+   点击“选座”→ #/book，page=book，activeTab=选座，Stage 仍 context-lost，tabCanvas 仍在
+
+======================================================================
+六、构建
+======================================================================
+npm run build：
+  成功；135 modules transformed
+  dist/index.html 0.63 kB (gzip 0.43)
+  dist/assets/index-C2TZRNnv.css 30.11 kB (gzip 6.46)
+  dist/assets/index-*.js 472.82 kB (gzip 145.45)（文件名哈希随 __BUILD_TIME__ 每次构建变化）
+  唯一警告：vendor/renderer/index.ts "use client" directive ignored（既有）
+
+======================================================================
+七、测试清理
+======================================================================
+- 已移除全部 Page.addScriptToEvaluateOnNewDocument 注入脚本
+- 已恢复视口（未使用 Emulation）、已清空测试 token、已停止临时 dev server
+- 测试用 spy（setElements/clearBackdropBlurCache/resize）仅存在于浏览器当前页面内存，不写入仓库
