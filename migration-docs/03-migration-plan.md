@@ -4,33 +4,39 @@
 > 目标：在**保留 Vue 3 业务架构**的前提下，把上游 Liquid Glass WebGL 的渲染能力移植进 miniapp，实现玻璃对**真实页面内容**的实时折射。
 > 硬约束（来自任务）：不迁移 React、不重写 Renderer、原样复用 Shader/Renderer/Shapes/Spring/VelocityTracker/Framebuffer、只重写宿主层、渐进式迁移。
 
+> **第二轮修订（2026-12-14）**：本文与 `06-p0-validation-plan.md` 同步修正三处——
+> ① 纹理注入从"原型外挂 `setWallpaperImage()`"改为"最小修改 vendor：抽出上传函数 + 新增 `loadWallpaperFromSource()`"，理由与对比表见 `06` §3.3；
+> ② "真实页面折射"改为 A（图片/Canvas 测试纹理）/ B（DOM 采集）/ C（WebGL 自绘场景）三分，**最终目标是 C，B 仅为可选过渡**，见 §5；
+> ③ 许可证结论由"必须 AGPL"改为"需按实际整合方式、分发方式与网络服务方式评估"，见 `05` R-01。
+> 第一轮的源码分析（`01` / `02` / `04`）未作删改。
+
 ---
 
 ## 0. 一句话方案
 
-**把上游 `renderer/` + `shaders/` 作为只读 vendor 代码直接放进 Vue 工程（Vite 原生转译 `.ts`），用一层 ~600 行的 Vue Adapter 替代 `context.tsx` + `context/*`，再把"页面内容"通过新增的 `setWallpaperImage()` 注入渲染器，用 4 个阶段把 DOM 玻璃层逐步替换成 renderer 自绘。**
+**把上游 `renderer/` + `shaders/` 放进 Vue 工程（Vite 原生转译 `.ts`，仅对 `methods-wallpaper.ts` 打一处可审查的 patch），用一层 ~600 行的 Vue Adapter 替代 `context.tsx` + `context/*`；页面视觉按"先离屏 Canvas 纹理、后 renderer 自绘"的顺序逐步迁入 WebGL 场景，玻璃最终采样的是 renderer 自己绘制的纹理。**
 
 ---
 
 ## 1. 复用 / 修改 / 重写 三分法
 
-### 1.1 可以原样复用（零改动，逐字节 vendor）
+### 1.1 可以原样复用（`methods-wallpaper.ts` 除 1 处 patch 外逐字节）
 
 | 上游路径 | 文件数 | 行数 | 依据 |
 |---|---|---|---|
 | `src/components/liquid-glass/shaders/` | 12 | 3 252 | 纯 GLSL 字符串 + 纯数学，零 React/DOM import（`01` §13） |
-| `src/components/liquid-glass/renderer/*.ts`（除 `index.ts` 首行 `'use client'`） | 43 | 11 600+ | 仅 `'use client'` 字符串；22 个 methods 包通过 `Object.assign` 合并（`index.ts:1153`） |
+| `src/components/liquid-glass/renderer/*.ts`（除 `index.ts` 首行 `'use client'`） | 43 | 11 600+ | 仅 `'use client'` 字符串；22 个 methods 包通过 `Object.assign` 合并（`index.ts:1153`）。**例外：`methods-wallpaper.ts` 需 1 处 patch，见 §1.2** |
 | `renderer/types.ts` | 1 | 775 | 纯类型（运行时零输出） |
 | `renderer/{spring,velocity-tracker,gl-utils,continuous-curve,continuous-mask,inner-shadow-cache,inner-shadow-mask,perf-monitor}.ts` | 8 | ~1 500 | 纯数学/工具 |
 | `catalog/helpers-elements.ts`、`helpers-layout.ts`、`constants.ts`、`palettes.ts`、`types.ts` | 5 | ~1 100 | 纯工厂函数 + 常量（`01` §13.1） |
 
 **vendor 判定标准**：文件中不出现 `react` / `next` 的**运行时** import，且不出现 JSX。`'use client'` 作为字符串保留（无副作用）。
 
-### 1.2 必须修改（最小侵入，优先用"外挂"方式，不改上游文件）
+### 1.2 必须修改（最小侵入；只对 `methods-wallpaper.ts` 打 patch）
 
 | 需要的能力 | 上游现状 | 处理方式 | 侵入度 |
 |---|---|---|---|
-| **注入非 URL 的纹理源**（页面截图/离屏 canvas/ImageBitmap） | `loadWallpaper(src:string)` 内部 `new Image()`（`methods-wallpaper.ts:29`） | **不改上游**：用与上游完全相同的 `Object.assign(LiquidGlassRenderer.prototype, {...})` 模式在 Adapter 里新增 `setWallpaperImage(source)` | 0（新增文件） |
+| **注入非 URL 的纹理源**（离屏 Canvas / ImageBitmap / 页面采集位图） | `loadWallpaper(src:string)` 内部 `new Image()` 加载后走 `:38-66` 的上传与状态更新（`methods-wallpaper.ts:29`） | **改 vendor（1 处 patch）**：把 `:38-66` 抽成模块级 `uploadWallpaper(r, source, w, h)`，原 `loadWallpaper` 变薄，新增 `loadWallpaperFromSource(source, w?, h?)`。**不采用原型外挂**（会复制 10 项状态，易漏且上游字段变更时静默失配）。完整对比见 `06` §3.3 | 中（约 35 行，其中 25 行为搬运） |
 | **把 DOM 滚动同步给 renderer** | renderer 自持 `scrollY`，`setScrollY` 已公开（`methods-scroll.ts`） | Adapter 监听 `window.scroll` → `renderer.setScrollY(window.scrollY - canvasTop)` | 0 |
 | **DPR 上限与画布尺寸** | `resize()` 内 `dpr = min(devicePixelRatio, 3)`，`dpr` 外部可写（`methods-wallpaper.ts:267-280`） | Adapter 在首次 `resize()` 前写 `renderer.dpr` | 0 |
 | **CSS 尺寸来源** | 由 React `ResizeObserver` + `getBoundingClientRect()` 驱动（`context.tsx:118-131`） | Adapter 用同款 `ResizeObserver` | 0 |
@@ -38,7 +44,7 @@
 | **`catalog` 的 `MutableRefObject` 类型** | `React.MutableRefObject<T\|null>`（11 处） | 只在需要复用 catalog 时改为 `{current:T\|null}`；P1/P2 阶段不引入 catalog | 低 |
 | **TS 文件在 JS 工程中被 import** | — | Vite/esbuild 原生支持（`02` §8）；**不引入 tsconfig、不加类型检查** | 0 |
 
-> **原则：上游代码保持逐字节不变**，所有新增能力用"原型外挂 + Adapter 组合"实现。这样上游更新时可以整体覆盖 `vendor/`，冲突面为零。
+> **原则（第二轮修订）**：上游代码**尽量**保持逐字节不变；唯一的例外是纹理注入——它必须改动 `methods-wallpaper.ts` 的一处实现，因为"用原型外挂复制上传逻辑"属于未经验证的重复实现，正确性风险高于 patch 成本。所有 patch 必须记入 `vendor/VENDOR.md` 的 `git diff`，升级上游时按 patch 重放。
 
 ### 1.3 必须重新实现（宿主层，无法复用）
 
@@ -60,26 +66,28 @@
 miniapp/
 ├── src/
 │   ├── liquid-glass/                       # 新增：技术层
-│   │   ├── vendor/                         # ← 上游原样（只读，勿手改）
+│   │   ├── vendor/                         # ← 上游代码 + 1 处已记录 patch
 │   │   │   ├── LICENSE                     # AGPL-3.0（必须保留）
-│   │   │   ├── shaders/                    # 12 个文件
-│   │   │   ├── renderer/                   # 44 个文件
-│   │   │   └── VENDOR.md                   # 来源 commit / 同步方法 / 改动记录
+│   │   │   ├── shaders/                    # 12 个文件（逐字节）
+│   │   │   ├── renderer/                   # 44 个文件（methods-wallpaper.ts 有 patch）
+│   │   │   └── VENDOR.md                   # 来源 commit / patch diff / 同步方法
 │   │   ├── adapter/
 │   │   │   ├── render-context.js           # 单例 + provide/inject 键
 │   │   │   ├── use-liquid-glass-canvas.js  # 生命周期（init/resize/dispose）
 │   │   │   ├── use-glass-elements.js       # 注册表 → setElements
 │   │   │   ├── glass-pointer.js            # 指针手势（移植 pointer-handlers）
-│   │   │   ├── glass-prototype.js          # 原型外挂：setWallpaperImage 等
-│   │   │   └── scene-texture.js            # 页面内容 → 纹理（见 §5）
+│   │   │   ├── wallpaper-source.js         # 纹理源：调用 loadWallpaperFromSource（不再外挂原型）
+│   │   │   └── scene-texture.js            # 页面内容 → 纹理（见 §5，P2 起才用）
 │   │   ├── presets/
 │   │   │   ├── tabbar.js                   # 底栏几何/参数（抄 build-bottom-tabs 常量）
-│   │   │   └── card.js                     # 卡片/浮层通用参数
+│   │   │   ├── card.js                     # 卡片/浮层通用参数
+│   │   │   └── p0-elements.js              # P0 实验最小元素（见 06 §4）
 │   │   └── components/
 │   │       ├── LiquidGlassSurface.vue      # <canvas> 容器（可选 overlay 槽）
+│   │       ├── LiquidGlassLabCanvas.vue    # P0 实验容器
 │   │       └── LiquidGlassTabBar.vue       # 阶段 P1 产物
 │   ├── components/ …                       # 现有组件不动
-│   └── views/ …                            # 现有页面逐步接入
+│   └── views/ …                            # 现有页面逐步接入（+ GlassLabView.vue）
 └── migration-docs/                         # 本文档集
 ```
 
@@ -97,7 +105,7 @@ miniapp/
 |---|---|---|---|
 | 创建 / 销毁 renderer | `useEffect(...,[wallpaperSrc])`（`context.tsx:97-200`） | `onMounted/onBeforeUnmount` + `ResizeObserver` | 依赖数组改为显式 `watch` |
 | 画布尺寸 | `getBoundingClientRect()` → `style.width/height` → `renderer.resize()` | 同款，抽到 `useLiquidGlassCanvas` | 无 |
-| 壁纸加载 | `renderer.loadWallpaper(src).then(...)` + `onReady` | 同款 + `setWallpaperImage()` 分支 | 新增纹理源 |
+| 壁纸加载 | `renderer.loadWallpaper(src).then(...)` + `onReady` | 同款 + `loadWallpaperFromSource()` 分支（§5.4） | 新增纹理源 |
 | 元素列表推送 | `useEffect(()=>{ r.setElements(elements) },[elements])`（`context.tsx:262`） | `watch(() => elements, ...)`，`deep:false`（依赖数组引用替换） | **必须换新数组引用**，否则 `setButtons` 的 diff 不触发 |
 | 内容高度 | `setContentHeight`（`context.tsx:267`） | 同款 | 仅自管滚动时需要 |
 | 滚动重置 | `setScrollY(0)`（`context.tsx:274`） | `onBeforeRouteLeave` 或 `watch(route)` | 无 |
@@ -175,69 +183,70 @@ export function useGlassElements(rendererRef, scope = 'global') {
 
 ## 5. 真实页面内容作为 WebGL 场景纹理（核心难点）
 
-### 5.1 事实约束
+### 5.1 准确的能力边界（第二轮修正）
 
-- 上游 renderer **没有任何 DOM 捕获能力**：`grep` 全目录没有 `html2canvas` / `foreignObject` / `toDataURL`，`loadWallpaper()` 只接受 URL（`methods-wallpaper.ts:29-64`）
-- canvas 模型是"自绘一切"（`index.ts:64-69` 注释）：壁纸、玻璃、文字、图标都在 canvas 里
-- 因此"真实页面折射"= **把页面像素喂给 renderer**，这是**新增能力**，不是复用
+- **WebGL 无法在着色器里直接读取任意 HTML DOM 元素的实时像素**——没有这样的 API。
+- 但可以通过 **DOM 采集**（`html2canvas` / `modern-screenshot` / SVG `foreignObject`）把页面渲染成位图后上传，从而**近似**实现实时折射（有延迟、有成本）。
+- 也可以把页面视觉内容**迁移到 WebGL 场景**，让玻璃直接采样 renderer 自己绘制的纹理——无采集开销，是本项目的最终形态。
+- 上游 renderer **没有任何 DOM 捕获能力**：`grep` 全目录没有 `html2canvas` / `foreignObject` / `toDataURL`，`loadWallpaper()` 只接受 URL（`methods-wallpaper.ts:29-64`）；canvas 模型是"自绘一切"（`index.ts:64-69`）。
+- 因此"真实页面折射" = **向 renderer 提供纹理源**（新增能力）+ **逐步把页面视觉迁进场景**（架构演进），而不是"读取 DOM"。
 
-### 5.2 四种可选纹理源（按保真度/成本排序）
+### 5.2 三种纹理来源（A / B / C）
 
-| 方案 | 实现 | 保真度 | 成本 | 适用阶段 |
+| 分类 | 含义 | 可行性 | 成本 | 架构地位 |
 |---|---|---|---|---|
-| **T1 路由级快照** | 进入页面时用 `html2canvas`/`modern-screenshot` 截 `.app-shell` → `canvas` → `setWallpaperImage()` | 高（含渐变、图片、文字） | 一次性 15–80 ms；滚动时背景是"冻结图"，不随滚动 | P0 验证折射链路 |
-| **T2 背景自绘** | 用 renderer 的 `plain-rect` / `progressive-blur` / 渐变纹理自绘页面背景层 | 中高（可控） | 零截图成本，帧率最好 | P2+ 目标形态 |
-| **T3 壁纸化** | 把页面背景（hero 渐变/图片）**离屏 Canvas2D 画一次** → `setWallpaperImage()`；上游 `independentBackdrop` 路径直接采样它 | 中（只含背景，不含 DOM 卡片） | 极低（<5 ms 一次） | **P1 首选** |
-| **T4 实时 DOM 捕获** | 每帧截图 | 最高 | 不可行（460×900 截图 10–30 ms/帧，且无法触发重排同步） | 排除 |
+| **A 图片 / Canvas 测试纹理** | 离屏 Canvas 或图片作为 `wallpaperTexture` | ✅ 已有实现路径 | 极低 | P0 验证手段 |
+| **B DOM 页面采集** | 截图后上传，可定时刷新 | ⚠️ 可行，但有延迟与跨域代价 | 中（15–80 ms/次） | **可选过渡，不作为最终架构的必要依赖** |
+| **C WebGL 自绘场景** | `plain-rect` / `progressive-blur` / `text` / 渐变纹理由 renderer 绘制，玻璃采样场景 FBO | ✅ 架构最干净 | 零采集开销 | **最终目标** |
 
-> **结论**：不存在"每帧真实 DOM 折射"的可行实现。行业做法都是 T1/T2/T3 组合。本文档推荐 **T3 → T2** 的演进路线，T1 仅用于 P0 一次性验证"折射确实在采样我给的像素"。
+> 采样路径在源码里是显式分支：`independentBackdrop:true` → `uWallpaperSampler` + `coverUv`（`element-utils.ts:184-207`）；否则 → `uBackdrop = curTex` + `sceneUv`（`element-pass:65`、`element-utils.ts:127-129`）。P0 必须两条都测（`06` §4.3）。
 
-### 5.3 注入 API（Adapter 侧新增，不改上游）
+### 5.3 实现手段对照（第一轮的 T1–T4 表述并入此表）
 
-```js
-// adapter/glass-prototype.js
-import { LiquidGlassRenderer } from '../vendor/renderer/index.ts'
+| 手段 | 实现 | 归类 | 成本 | 适用阶段 |
+|---|---|---|---|---|
+| **离屏背景** | 页面背景（渐变/图片）用 Canvas2D 画一次 → 注入纹理；`independentBackdrop:true` 采样它 | A | <5 ms 一次 | **P1 首选** |
+| **场景自绘** | renderer 的 `plain-rect` / `progressive-blur` / `text` 画页面视觉，玻璃采样场景 | **C** | 0 采集 | P0 起验证，P2+ 主用 |
+| **路由级快照** | `modern-screenshot` 截 `.app-shell` → 注入；滚动时背景是冻结图 | B | 15–80 ms/次 | 可选，仅当必须折射"含 DOM 文字的背景"时 |
+| **每帧捕获** | 每帧截图 | B（极端） | 10–30 ms/帧 | **排除** |
 
-// 复用上游已有的合并手法（index.ts:1153 的 Object.assign 同款）
-Object.assign(LiquidGlassRenderer.prototype, {
-  /** 接受 CanvasImageSource（HTMLCanvasElement / ImageBitmap / HTMLImageElement） */
-  setWallpaperImage(source) {
-    const gl = this.gl
-    if (this.wallpaperTexture) gl.deleteTexture(this.wallpaperTexture)
-    const tex = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, tex)
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    this.wallpaperTexture = tex
-    this.wallpaperSize = [source.width || source.naturalWidth || 1, source.height || source.naturalHeight || 1]
-    this.wallpaperReady = true
-    this.clearBackdropBlurCache()
-    this.wallpaperVersion++
-    this.markAllDirty()
-    this.requestRender()
-  },
-})
+> **结论**：不存在"每帧真实 DOM 折射"的可行做法；但"DOM 采集 + 定时刷新"是可用的过渡手段，而**最终形态是 C（自绘场景）**，不依赖任何采集。
+
+### 5.4 注入 API（第二轮修订：最小修改 vendor，不采用原型外挂）
+
+方案对比（完整分析见 `06` §3.3）：
+
+| 方案 | 做法 | 改动面 | 状态更新完整性 | 结论 |
+|---|---|---|---|---|
+| M1 | 改 `loadWallpaper` 签名接受 `string \| TexImageSource` | ~10 行 | 完整 | 备选 |
+| **M2** | 抽出模块级 `uploadWallpaper(r, source, w, h)` + 新增 `loadWallpaperFromSource(source, w?, h?)` | ~35 行（25 行搬运） | **完整（单一实现）** | **推荐** |
+| M3 | `Object.assign` 原型外挂 `setWallpaperImage()` | 0 改动，~40 行新增 | 靠复制，10 项状态易漏 | 不推荐（仅应急） |
+| M4 | Adapter 直接改 renderer 字段 | 0 改动 | 靠外部复述状态 | 不推荐 |
+
+M2 的接口语义（设计，不实现）：
+
+```ts
+loadWallpaper(src: string): Promise<void>                    // 原样保留
+loadWallpaperFromSource(source: TexImageSource, w?, h?): void // 新增：同步上传，内部已 requestRender
 ```
 
-> 与上游 `loadWallpaper()`（`methods-wallpaper.ts:29-64`）**逐行同构**，只是省掉 `new Image()` 加载与 mipmap 分支（非 POT 场景）。
+**必须同时更新的 10 项状态**（`methods-wallpaper.ts:38-66`）：旧纹理释放 → `UNPACK_FLIP_Y_WEBGL=false` → `texImage2D`（6 参数重载，接受 Canvas/ImageBitmap/ImageData）→ POT/NPOT 过滤分支 → `wallpaperTexture` / `wallpaperSize` / `wallpaperReady` → `clearBackdropBlurCache()` → `wallpaperVersion++` → `markAllDirty()` → `requestRender()`。漏任一项的后果见 `06` §3.1。
 
-### 5.4 如何逐步减少 DOM 截图依赖（分阶段路线）
+### 5.5 如何逐步减少 DOM 采集依赖
 
-| 阶段 | 纹理来源 | DOM 角色 | 截图频率 |
+| 阶段 | 纹理来源 | DOM 角色 | 采集频率 |
 |---|---|---|---|
-| P0 | T1 一次性截图（临时装 `modern-screenshot`，验证后即卸） | 完整 DOM | 每路由 1 次 |
-| P1 | T3 离屏 Canvas2D 画渐变（`createLinearGradient` + 圆角） | 完整 DOM，玻璃只覆盖固定层 | **0 次截图** |
-| P2 | T3 + 局部 T2（卡片背景 `plain-rect` 自绘） | 文字/输入仍在 DOM，叠在 canvas 之上 | 0 |
-| P3 | T2 为主（hero、卡片、列表背景自绘） | 只剩交互控件与语义标签 | 0 |
-| P4（可选） | 全 T2 | DOM 仅承载 a11y/表单 | 0 |
+| P0 | A（离屏 Canvas 测试图案） | 仅 canvas，无业务 DOM | **0（无采集）** |
+| P1 | A（离屏渐变） | 完整 DOM，玻璃只覆盖固定层 | 0 |
+| P2 | A + C（卡片背景 `plain-rect` 自绘） | 文字/输入在 DOM，叠在 canvas 上 | 0 |
+| P3 | C 为主 | 只剩交互控件与语义标签 | 0 |
+| P4 | C | DOM 仅承载 a11y/表单 | 0 |
 
-**减少截图依赖的两个具体动作**：
+**两个具体动作**：
 1. 把页面里的"大面积视觉"（hero 渐变、卡片底色、分隔线）从 CSS 迁到 renderer 的 `plain-rect` / `progressive-blur`（这两个 kind 的上游实现不依赖任何 DOM，`methods-render-nonglass-plain-rect.ts`）
 2. 把 `backdrop-filter` 的 7 处（`02` §9.1）逐个换成玻璃元素；每换一处就删一段 CSS，形成"可回滚"的清单
+
+> 注：B（DOM 采集）在任何阶段都**不是必需项**——只有当某块内容短期无法用 renderer 重绘、又必须被折射时，才临时启用。
 
 ---
 
@@ -280,17 +289,21 @@ export function useGlass() { return inject(GLASS_KEY, null) }
 
 ## 7. 渐进式迁移阶段
 
-### P0 · 环境与链路验证（0.5–1 天）
+### P0 · 独立运行验证（0.5–1 天，详见 `06-p0-validation-plan.md`）
+
+> P0 的唯一目标：证明原版 Renderer 能脱离 React，在现有 Vue 3 + Vite 项目中独立初始化、运行、绘制、销毁。
+> **不涉及**业务页面、底栏、按钮/弹窗组件、DOM 截图、座位图迁移。
 
 | 步骤 | 内容 | 验收 |
 |---|---|---|
 | 1 | 复制 `vendor/`（renderer + shaders + LICENSE + VENDOR.md） | `npm run dev` 不报错 |
-| 2 | 新建 `/glass-lab` 临时路由（不在 TabBar 出现），挂 `<LiquidGlassSurface>` | 页面出现 canvas |
-| 3 | 用 `presets/card.js` 注册 1 个 `glass-shape`（320×160，radius 24，refraction 12/-24，blur 8） | 看到玻璃卡片且背景有折射 |
-| 4 | 用 T1 截图把测试页渐变喂成纹理 | 折射内容 = 页面真实像素（可用"网格图"验证位移方向） |
-| 5 | 打印 `gl.getParameter(MAX_TEXTURE_IMAGE_UNITS)` / `MAX_TEXTURE_SIZE` / `perfMonitor` | 记录基线数值 |
+| 2 | patch `methods-wallpaper.ts`：抽出 `uploadWallpaper` + 新增 `loadWallpaperFromSource` | `git diff` 仅此一文件；`loadWallpaper(url)` 行为不变 |
+| 3 | 新建 `/liquid-glass-lab` 路由（`hideTab`）+ 空 canvas + `renderer-host.js` | 打印 19 个 program、`gl.RENDERER`、`fboW/H` |
+| 4 | `test-pattern.js` 离屏图案（色块/网格/文字/四角标）→ 注入纹理 | 图案可见、四角标方向正确 |
+| 5 | 1 个玻璃 `button`（A1 壁纸采样）+ 3 个非玻璃元素（A2 场景采样） | 玻璃内出现弯折；A2 能看到自绘色条被折射 |
+| 6 | 指针按压 + 切换采样路径 + 泄漏检测 | 8 条验收全过（`06` §9） |
 
-**P0 失败判据**：shader 链接失败（sampler 超限）、`GL_INVALID_OPERATION`、WebGL1 不可用 → 立即触发风险 R-05/R-03 的降级决策。
+**P0 失败判据**：shader 链接失败（sampler 超限）、`GL_INVALID_OPERATION`、WebGL1 不可用 → 立即触发 `05` R-02/R-05 的降级决策。
 
 ### P1 · 底部导航玻璃化（1–2 天，收益最直观）
 
@@ -308,7 +321,7 @@ export function useGlass() { return inject(GLASS_KEY, null) }
 
 - 目标页：`CheckInView`（单卡、纯色背景）+ `DetailView`（渐变券面）
 - 做法：玻璃背景由 canvas 画；文字/按钮仍由 DOM 渲染并叠在 canvas 上层（`position:relative; z-index`）
-- 需要新增：`scene-texture.js` 的 T3 实现（把 `.page` 的背景色/渐变画到离屏 canvas）
+- 需要新增：`scene-texture.js` 的离屏背景实现（把 `.page` 的背景色/渐变画到离屏 canvas，属 A 类）
 
 **验收**：卡片边缘折射可见（用 1px 网格背景对比）；滚动时玻璃不错位（P2 用 fixed canvas + `setScrollY` 同步）；`detail` 渐变券面上的玻璃亮度与 CSS 基线差异可量化（截图对比）。
 
@@ -336,8 +349,7 @@ export function useGlass() { return inject(GLASS_KEY, null) }
 
 | 项 | 结论 |
 |---|---|
-| 新增运行时依赖 | **P1–P3 为 0**（renderer 全部手写，无 three.js/gl-matrix） |
-| P0 临时依赖 | `modern-screenshot` 或 `html2canvas`（仅验证用，P1 起删除） |
+| 新增运行时依赖 | **P0–P3 全部为 0**（renderer 全部手写，无 three.js/gl-matrix；P0 用离屏 Canvas 生成图案，不需要截图库） |
 | 构建 | 不改 `vite.config.js` 的 `base/define/proxy`；`.ts` 由 Vite 原生转译 |
 | TypeScript | **不引入**（不加 tsconfig、不加 `vue-tsc`）；`.ts` 文件仅作源码载体 |
 | 打包体积 | vendor 约 25 k 行 TS → 压缩后预计 120–180 KB（gzip 后 ~40 KB），与现有 `dist/assets/index-*.js` 同量级 |
@@ -376,8 +388,10 @@ export function useGlass() { return inject(GLASS_KEY, null) }
 | 编号 | 假设 | 验证方式 |
 |---|---|---|
 | V-13 | Vite 7 + esbuild 能直接转译上游 `.ts`（含 `declare module` 增强、`export type` 重导出） | P0 步骤 1–2 |
-| V-14 | 目标设备 `MAX_TEXTURE_IMAGE_UNITS >= 16` | P0 步骤 5 `gl.getParameter` |
+| V-14 | 目标设备 `MAX_TEXTURE_IMAGE_UNITS >= 16` | P0 步骤 3 `gl.getParameter` |
 | V-15 | 单 canvas 全屏 + `pointer-events:none` 不影响现有 `router-link`/滚动 | P1 真机 |
 | V-16 | fixed canvas 与 `.app-shell` 460px 居中的像素级对齐 | P1 截图比对 |
 | V-17 | 离屏 Canvas2D 渐变纹理与 CSS 渐变的色差可接受 | P2 截图比对 |
-| V-18 | AGPL-3.0 义务在"内部/校园网服务"场景的适用性 | **需法务/作者确认**，见 `05-risk-list.md` R-01 |
+| V-18 | **AGPL-3.0 义务的实际范围**：需按"代码整合方式（整入 / 独立进程 / 动态加载）+ 分发方式 + 是否构成网络服务"逐项评估，不能一概而论 | 法务/项目负责人评估，见 `05` R-01 |
+| V-19 | `loadWallpaperFromSource` patch 的最终 diff（S2 落地后定稿） | P0 步骤 2 |
+| V-20 | 512² Canvas 的 `texImage2D` 单次耗时（决定动画背景可用频率） | P0 步骤 4 |

@@ -143,7 +143,7 @@ V/main.js
     │    └ adapter/use-liquid-glass-canvas.js
     │         ├ adapter/render-context.js  (provide)
     │         ├ adapter/use-glass-elements.js
-    │         ├ adapter/glass-prototype.js  (Object.assign 外挂)
+    │         ├ adapter/wallpaper-source.js  (调用 vendor 的 loadWallpaperFromSource)
     │         └ vendor/renderer/index.ts ──► 22 methods ──► vendor/shaders/**
     ├ V/liquid-glass/components/LiquidGlassTabBar.vue        ← §P1
     │    ├ adapter/use-glass-elements.js
