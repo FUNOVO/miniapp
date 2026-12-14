@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import TopBar from '../components/TopBar.vue'
 import GlassLabCanvas from '../liquid-glass/components/GlassLabCanvas.vue'
 import { createTestPattern } from '../liquid-glass/adapter/test-pattern.js'
+import { makeP0Glass, P0_GLASS_ID } from '../liquid-glass/adapter/p0-elements.js'
 import { LiquidGlassRenderer } from '../liquid-glass/vendor/renderer/index.ts'
 
 const router = useRouter()
@@ -57,6 +58,16 @@ function onReady(h) {
   info.value = h.inspect()
   console.log('[glass-lab] renderer ready:', info.value)
   console.log('[glass-lab] wallpaper injected:', wallpaperInfo.value)
+
+  // S5: single glass element sampling the injected wallpaper (A1).
+  const glass = makeP0Glass({ independentBackdrop: true })
+  r.setElements([glass])
+  console.log('[glass-lab] elements set (A1):', {
+    id: P0_GLASS_ID,
+    kind: glass.kind,
+    hasState: r.buttonStates.has(P0_GLASS_ID),
+    independentBackdrop: glass.independentBackdrop,
+  })
 
   window.__glassLab = {
     host: h,
