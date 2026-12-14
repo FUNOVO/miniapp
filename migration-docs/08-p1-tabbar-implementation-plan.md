@@ -128,52 +128,59 @@
 
 ---
 
-## 3. 尺寸映射表（上游 dp → 本项目 px）
+## 3. 尺寸映射表（上游 dp → 本项目 px，已按 D-P1-1 确认）
 
 `DP = 1`（上游 `catalog/constants.ts`：`DP=1`，即 1dp = 1 CSS px）。
 
-| 项 | 上游 | 本项目建议 | 依据 / 公式 |
+| 项 | 上游 | 本项目（已确认） | 依据 / 公式 |
 |---|---|---|---|
-| 栏宽 | `W`（屏宽） | `barW = min(100vw, 460)` | `TabBar.vue:36-37` |
-| 左右留白 | `TABS_PAD 36` | **10**（沿用现有 padding）或 16（更贴近上游比例） | `TabBar.vue:38`；决策项 D-P1-1 |
-| 容器宽 | `W - 72` | `containerW = barW - 20` | — |
-| 容器高 | 64 | **64** | 栏高实测 ≈66，容器 64 可容纳 |
-| 容器圆角 | 32 | 32 | 胶囊 |
-| 内容区内缩 | 4 | 4 | 上游 `GLASS_PAD` |
-| 内容区宽 | `containerW - 8` | `glassW = barW - 28` | — |
-| tab 宽 | `glassW / 3` | `tabW = (barW - 28) / 3` | 432 宽时 ≈134.7 |
-| 内容区高 | 56 | 56 | — |
-| 指示器宽/高 | `tabW × 56` | 同 | 圆角 28 |
-| 指示器 x | `TABS_PAD + 4` | `10 + 4 = 14` | 随 D-P1-1 变化 |
-| 指示器 y | `containerY + 4` | `containerY + 4` | — |
-| 图标 | 24 / layout 28 / viewport 960 | **DOM 22**（不改） | `TabBar.vue:23`、`AppIcon.vue:6` |
-| 字号 | 12sp | **DOM 11px**（不改） | `TabBar.vue:53` |
-| 选中文字色 | 指示器蓝色叠加 | **DOM `--primary`** | `TabBar.vue:59-62`（P1 折衷） |
+| 栏宽 | `W`（屏宽） | `barW` = **实测** `nav.getBoundingClientRect().width`（≤460） | `TabBar.vue:36-37`；禁止写死 |
+| 左右留白 | `TABS_PAD 36` | **36**（浮动胶囊） | 上游 `build-bottom-tabs.ts:43` |
+| 容器 x / 宽 | `36 / W-72` | `containerX = 36`；`containerW = barW - 72` | `:73-75` |
+| 容器高 / 圆角 | `64 / 32` | `64 / 32` | `:69,:75` |
+| 内容区 x / 宽 | `40 / TABS_W-8` | `glassX = 40`；`glassW = barW - 80` | `:77-78` |
+| 内容区高 / 圆角 | `56 / 28` | `56 / 28` | `:70,:79` |
+| tab 宽 | `glassW / 3` | `tabW = glassW / 3`（barW=432 → **117.33**） | `:82` |
+| 指示器 x / y | `glassX / containerY+4` | `indicatorX = 40`；`indicatorY = containerY + 4` | `:203-204` |
+| 指示器宽 / 高 | `tabW / 56` | `tabW / 56`，圆角 28 | `:203` |
+| 垂直起点 | `y` | `containerY = round((barH - 64) / 2)`；**canvas 内再加 `HEADROOM = 16`** | `:69` |
+| 图标 / 字号 | 24/28/960 / 12sp | **DOM 22px / 11px（不改）** | `TabBar.vue:23,53` |
+| 选中文字色 | 指示器蓝色叠加 | **DOM `--primary`** | `TabBar.vue:59-62` |
 
-> 行高与安全区不参与"元素尺寸"，只决定 canvas 高度与 y 起点：`containerY = round((barH - 64) / 2)`（barH 为实测栏高，不含额外 headroom）。
+**以 barW = 432、barH = 66 为例（canvas 内坐标，含 16px headroom）**：
+
+| 元素 | x | y | w | h |
+|---|---|---|---|---|
+| 容器 `tabbar-container` | 36 | `16 + round((66-64)/2) = 17` | 360 | 64 |
+| 内容区（非元素，几何基准） | 40 | 21 | 352 | 56 |
+| 指示器 `tabbar-indicator` | 40 | 21 | **117.33** | 56 |
+
+> **DOM 必须与内容区对齐**：现有 `.tabbar` 左右 padding 为 10px（`TabBar.vue:38`），3 个 tab 的中心与 36/40px 胶囊几何不重合。P1-1 在玻璃模式下把左右 padding 改为 **40px**（= `glassX`），使 DOM tab 的实测宽度/中心与内容区一致；该改动与背景透明化一起用 `tabbar--glass` 类承载，移除类即可回滚。
+>
+> **对齐校验**：运行时实测 `tabs[0].getBoundingClientRect()`，指示器 x/宽必须与实测 tab0 的 x/宽一致（误差 ≤ 0.5 CSS px）；几何公式只作为 fallback，不能代替实测。
 
 ---
 
-## 4. P1 元素配置表（可直接作为实现模板）
+## 4. P1 元素配置表（可直接作为实现模板，已按 D-P1-1 更新）
 
-> 坐标均为 **canvas 内 CSS px**（canvas 左上为原点）。若 canvas 含 headroom（§5），所有 y 需加 `HEADROOM`。
+> 坐标均为 **canvas 内 CSS px**（canvas 左上为原点，含 `HEADROOM = 16`）。数值以 barW=432、barH=66 为例。
 
-| 元素 | 字段 | 值（以 barW=432, barH=66, HEADROOM=16 为例） |
+| 元素 | 字段 | 值 |
 |---|---|---|
 | 容器 | `id / kind` | `tabbar-container` / `glass-shape` |
-| | `rect` | `{x:10, y:16+1, w:412, h:64}` |
+| | `rect` | `{x:36, y:17, w:360, h:64}`（`y = HEADROOM + round((barH-64)/2)`） |
 | | 光学 | `cornerRadius:32; refractionHeight:24; refractionAmount:-24; blurRadius:8; saturation:1.5; brightness:0; contrast:1; depthEffect:true; chromaticAberration:false` |
-| | 颜色 | `tintColor:[0,0,0,0]; surfaceColor:palette.tabsContainer`（建议 `[0.98,0.98,0.98,0.4]`） |
+| | 颜色 | `tintColor:[0,0,0,0]; surfaceColor:[0.98,0.98,0.98,0.4]` |
 | | 阴影/高光 | `highlight:{mode:0,color:[1,1,1],angle:π/4,falloff:1,alpha:.5,widthDp:.5}; outerShadow:{radius:24,alpha:.1,offsetX:0,offsetY:0,color:[0,0,0]}; innerShadow:null` |
 | | 语义 | `isBottomTabContainer:{groupId:'tabbar', tabsCount:3}; independentBackdrop:true; useContinuousSdf:true; isInteractive:false; scroll:false; label:''` |
 | 指示器 | `id / kind` | `tabbar-indicator` / `glass-shape` |
-| | `rect` | `{x:14, y:16+5, w:134.67, h:56}` |
+| | `rect` | `{x:40, y:21, w:117.33, h:56}`（x/w 由实测 tab0 校正） |
 | | 光学 | `cornerRadius:28; refractionHeight:10; refractionAmount:-14; blurRadius:0; saturation:1; depthEffect:false; chromaticAberration:true` |
 | | 颜色 | `tintColor:[0,0,0,0]; surfaceColor:[0,0,0,0]` |
 | | 阴影/高光 | `highlight` 同上；`outerShadow` 同上；`innerShadow:{radius:8,alpha:.3,offsetX:0,offsetY:8}` |
-| | 语义 | `isBottomTabIndicator:{groupId:'tabbar', dragWidth:134.67, dimColor:[0,0,0,.1], accentColor:[0,0.533,1], containerRect:{x:10,y:16+5,w:412,h:56}, containerCenterX:226, containerCenterY:16+33, containerWidth:412}`；`independentBackdrop:false; useContinuousSdf:true` |
+| | 语义 | `isBottomTabIndicator:{groupId:'tabbar', dragWidth:117.33, dimColor:[0,0,0,.1], accentColor:[0,0.533,1], containerRect:{x:36,y:21,w:360,h:56}, containerCenterX:216, containerCenterY:49, containerWidth:360}`；`independentBackdrop:false; useContinuousSdf:true` |
 
-**元素顺序**：容器 → 指示器（无 canvas 文字元素时）。若后续把 tab 文字/图标改为 canvas 绘制，则顺序为容器 → 3×text → 指示器（同上游 `:110/:166/:281`）。
+**元素顺序**：容器 → 指示器（本阶段无 canvas 文字元素）。若后续把 tab 文字/图标改为 canvas 绘制，则顺序为容器 → 3×text → 指示器（同上游 `:110/:166/:281`）。
 
 **P1 不包含**：`tabContentIds/tabContentRects`（保留 DOM 图标，指示器不做蓝色文字染色）。
 
@@ -183,20 +190,26 @@
 
 ### 5.1 硬约束
 
-1. **canvas 不透明**：renderer 创建上下文时 `alpha:false`（`vendor/renderer/index.ts:970-972`），canvas 不能透出页面内容。
-2. **指示器按压溢出**：指示器 56 高 × 78/56 ≈ **78px**，速度 squash 再 ×1.2 ≈ **93.6px**（`transform:218-245`）；容器按压仅 +3.9%（`1+16/412`）。栏高约 66 → 指示器上下各溢出约 7–14px。
+1. **canvas 不透明**：renderer 创建上下文时 `alpha:false`（`vendor/renderer/index.ts:970-972`），canvas 像素无法透出页面内容；这是"覆盖"而非普通 CSS 层级问题。
+2. **指示器按压溢出**：指示器 56 高 × 78/56 ≈ **78px**，速度 squash 再 ×1.2 ≈ **93.6px**（`transform:218-245`）；容器按压仅 +4.4%（`1+16/360`）。栏高约 66 → 指示器上下各溢出约 7–14px。
 3. **独立玻璃依赖壁纸纹理**：`render()` 在 `!wallpaperReady && !backgroundColor` 时直接返回（`methods-render.ts:78-81`），且 `independent` 需要 `wallpaperTexture`（`transform:294-295`）。P1 必须注入一张纹理。
-4. **z-index 契约**：canvas 必须 99（TabBar 100 之下），不得影响 150/160/200。
+4. **z-index 契约**：canvas **99**（TabBar 100 之下），不得影响 150/160/200。
 
-### 5.2 三个可选方案
+### 5.2 L1 方案的准确定义（已确认）
 
-| 方案 | 覆盖范围 | 优点 | 缺点 |
-|---|---|---|---|
-| **L1（推荐 P1-1）** | canvas = `barW × (barH + 16)`，底边对齐视口底部，含 16px 顶部 headroom | 指示器按压不被裁切；几何简单 | 顶部 16px 是 wallpaper 色带，会盖住页面 16px 内容（页面底色单一时不可见） |
-| L2 | canvas = `barW × barH` | 不盖页面 | 指示器按压被上下裁切（78 > 66） |
-| L3 | canvas 全屏（与页面同高） | 无裁切，可后续做全页自绘（C 路径） | 立即遮挡整页内容，只能等 P2+ |
+| 项 | 定义 |
+|---|---|
+| Canvas 高度 | `barH + 16`，其中 `barH` 为 **实测** `nav.getBoundingClientRect().height`（含 safe-area padding + border），**不是**玻璃容器高度 |
+| Canvas 底边 | 与 TabBar 底边对齐（`top = barRect.top - 16`，`bottom = barRect.bottom`） |
+| 顶部 16px | 仅作为**指示器按压溢出的 headroom**；不是容器区域，不参与玻璃几何 |
+| 宽度/水平位置 | 与实测 TabBar 完全一致（`left = barRect.left`，`width = barRect.width`），不写死 460/432 |
+| 不透明风险 | `alpha:false` 意味着这 16px 会**覆盖页面内容**；必须在真实页面（首页/选课页/Book 页）实测，记录被遮挡的实际内容与可接受性 |
+| CSS mask | 可作为**实验性**缓解（`mask-image: linear-gradient(to bottom, transparent, #000 16px)`），但**不得未经实测就认定有效**；若使用，需同时记录 mask 在 Chromium/iOS 的表现与失败回退 |
+| 备选 | 若实测遮挡不可接受且 mask 无效 → 回退 L2（canvas = barH，接受按压裁切）并记录决策 |
 
-**L1 的可选缓解**：给 canvas 顶部 16px 加 CSS `mask-image: linear-gradient(to bottom, transparent, #000 16px)`，让 headroom 对页面透明，同时指示器溢出部分呈柔和淡出。需在 P1 浏览器实测 mask 与 WebGL canvas 的兼容性。
+**必须记录的实测项**：headroom 覆盖到的具体元素（Home 的 hero/列表、Book 的 `.book-bar`）、覆盖前后截图、是否出现"白色矩形底板"、safe-area 变化时的高度差。
+
+> 注意：`BookBar` 的 `z-index:90` 低于 canvas 99，且其 `bottom:66px` 与 canvas 顶部可能重叠约 16px —— 这是本轮必须重点验证的遮挡场景（Book 页）。
 
 ### 5.3 DOM 与 canvas 的层级与样式
 
@@ -209,16 +222,16 @@ z-index 99   canvas（玻璃容器 + 指示器，pointer-events:none）
 z-index 90   BookBar
 ```
 
-- `TabBar.vue` 需要（P1 开发阶段才改）：移除 `background`、`backdrop-filter`、`border-top`；保留 `padding` 与 `height` 相关布局；图标/文字颜色不变
-- canvas：`position:fixed; left:50%; transform:translateX(-50%); bottom:0; width:<barW>px; height:<barH+16>px; pointer-events:none; z-index:99`
+- `TabBar.vue`：玻璃模式下移除 `background`、`backdrop-filter`、`border-top`，左右 padding 改为 **40px**（对齐内容区）；与背景透明化一起用 `tabbar--glass` 类承载，可整类移除以回滚
+- canvas：`position:fixed; left:<barLeft>px; top:<barTop-16>px; width:<barW>px; height:<barH+16>px; pointer-events:none; z-index:99`
 - 必须 **`Teleport to="body"`**：`.app-shell` 目前无 transform，但在其中挂 fixed 会在未来加 transform/filter 时失效（`02` §11）
-- 居中不得写死 460：用 `getBoundingClientRect()` 读取 `nav.tabbar` 的实际 width/height 与 `getComputedStyle(nav).paddingBottom`（含 safe-area）
+- 居中/尺寸不得写死：用 `getBoundingClientRect()` 读取 `nav.tabbar` 的实际 rect；安全区通过实测 `barH` 自然包含
 
 ### 5.4 纹理源（P1 的折衷，必须写明）
 
-- P1 使用 **A 类**纹理：由 adapter 生成一张与 canvas 同尺寸的离屏 canvas，填充"当前路由页面底色 / 极浅渐变"（`#f4f6f3` → `#ffffff`），调用 `renderer.loadWallpaperFromSource(canvas)`
+- P1 使用 **A 类**纹理：由 adapter 生成一张与 canvas 尺寸一致的离屏 canvas，填充 `#f4f6f3 → #ffffff` 竖直渐变（顶部贴近页面底色，减少 headroom 突兀感），调用 `renderer.loadWallpaperFromSource(canvas)`
 - **P1 不宣称"折射了真实页面内容"**：底栏下方的列表/卡片不在纹理里。真实内容折射属于 C 路径（P2/P3），需把页面视觉迁入 renderer
-- 该纹理必须在 `resize` / 路由变化 / 主题色变化时重建（`loadWallpaperFromSource` 内部已清 `backdropBlurCache` 并 `wallpaperVersion++`）
+- 纹理在 canvas 尺寸变化时重建（`loadWallpaperFromSource` 内部已清 `backdropBlurCache` 并 `wallpaperVersion++`，**调用方不得再补 `requestRender()`**）
 
 ---
 
@@ -295,14 +308,22 @@ z-index 90   BookBar
 
 ---
 
-## 9. 需要确认的决策（开工前）
+## 9. 决策记录（第五轮已确认）
 
-| 决策 | 选项 | 影响 |
+| 决策 | 最终选择（2026-12-14 确认） | 落实位置 |
 |---|---|---|
-| **D-P1-1 形态** | ① 沿用现有全宽栏（左右 padding 10）　② 上游浮动胶囊（左右留白 36，更贴近原版） | 决定 `TABS_PAD`、容器宽度与视觉风格 |
-| **D-P1-2 文字/图标归属** | ① DOM（推荐 P1：改动小、可读性好）　② canvas 绘制（更上游，但需单 path 图标 + 字体匹配 + 8 个纹理单元） | 决定是否需要 `tabContentIds` 染色、是否引入 canvas 文字 |
-| **D-P1-3 canvas 覆盖** | ① L1（+16px headroom，推荐）　② L2（贴栏高，接受裁切）　③ L3（全屏，推迟到 P2） | 决定遮挡范围与按压裁切 |
-| **D-P1-4 折射源** | ① 合成页面底色/渐变（P1 推荐）　② DOM 采集（B，过渡，需引入截图库，本轮不建议） | 决定 P1 的视觉真实度与依赖 |
+| **D-P1-1 形态** | **上游浮动胶囊，左右留白 36px** | §3 `TABS_PAD=36`、§4 容器 `x=36,w=barW-72` |
+| **D-P1-2 文字/图标归属** | **DOM 继续渲染图标与文字**，不画进 canvas、不做文字染色 | §4（无 tab 内容元素）、§5.3 |
+| **D-P1-3 canvas 覆盖** | **L1：canvas 高度 = 实测 barH + 16px headroom**，底边与 TabBar 对齐 | §5.2 |
+| **D-P1-4 折射源** | **合成页面底色渐变**（`#f4f6f3 → #ffffff`），不使用 DOM 采集/截图库 | §5.4 |
+
+**附加约束（已确认）**：
+
+- canvas `z-index: 99`，DOM `.tabbar` 保持 `z-index: 100`
+- canvas `pointer-events: none`，点击完全由现有 `router-link` 接管
+- P1-1 **不实现**拖拽、**不实现** `watch(route.name)` / `setTabSelected()` 路由联动动画；指示器静止在 index 0
+- 允许为展示玻璃做**最小必要**的 DOM 调整（背景透明化 + 左右 padding 40px 以对齐内容区），统一挂在 `tabbar--glass` 类上，移除即回滚
+- 不开展 P1-3 的完整视觉调优，不引入新依赖，不改 Shader
 
 ---
 

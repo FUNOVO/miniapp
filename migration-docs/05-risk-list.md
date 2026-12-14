@@ -264,7 +264,7 @@
 **影响**：玻璃盖住弹窗文字，或弹窗盖住玻璃导致局部无玻璃。
 
 **对策**：
-1. P1：玻璃只服务 TabBar，canvas `z-index:100` 且 `pointer-events:none`；弹窗/Toast 仍在其上（不冲突）
+1. P1：玻璃只服务 TabBar，canvas `z-index:99`（位于 DOM 底栏 100 之下）且 `pointer-events:none`；弹窗/Toast 仍在其上（不冲突）
 2. P2 起：**每个视觉层一个 canvas**，或把弹窗玻璃画进同一个 canvas 但通过 `renderOnTop`（上游已支持，`types.ts:600`）排到第二趟
 3. 明确"玻璃层不参与命中测试"的规则，避免 z-index 与 hit-test 双重复杂
 

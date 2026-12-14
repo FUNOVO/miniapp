@@ -289,9 +289,11 @@ export function useGlass() { return inject(GLASS_KEY, null) }
 
 | 玻璃元素 | 建议 canvas 层 | 理由 |
 |---|---|---|
-| TabBar 玻璃 | `z-index: 100`（与 `.tabbar` 同层，canvas 元素自身 `pointer-events:none`，DOM 底栏透明化后叠在其上） | 保持弹窗/Toast 仍在玻璃之上 |
+| TabBar 玻璃 | **canvas `z-index: 99`；DOM `.tabbar` 保持 `z-index: 100`**（canvas `pointer-events:none`，位于 DOM 底栏正下方，图标/文字/点击仍由 DOM 承担） | 保持弹窗/Toast 仍在玻璃之上；避免 canvas 盖住 DOM 文字与点击 |
 | 卡片玻璃 | `z-index: 1`（页面内，用**每页一个 canvas** 或一个 canvas + 高 z-index 但元素只在页面范围内） | 避免与固定层冲突 |
 | 弹窗玻璃 | `z-index: 155`（sheet 150 之上、dialog 160 之下按需） | 弹窗玻璃需压住底层玻璃 |
+
+> **层级定义（第五轮统一）**：底栏玻璃 canvas 固定为 **99**，DOM 底栏 **100**；本文其他章节若出现"canvas 与 TabBar 同层 100"的旧表述，一律以本节为准（已于第五轮修正）。
 
 > **结论**：P1 阶段用"**单 canvas + 固定层玻璃**"最稳；P2 引入页面内卡片玻璃时，要么给每页一个 canvas（独立 renderer，成本是重建 19 program ≈ 30–60 ms，可接受），要么把单 canvas 提到 `position:fixed` 并把页面滚动同步给 `setScrollY`（复杂但统一）。
 
