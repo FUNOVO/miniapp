@@ -1,0 +1,111 @@
+R-26 缓存一致性缺陷修复（S1-D / 第十三轮） · 验证记录
+环境：IDE 内置 Chromium（ANGLE / NVIDIA RTX 3050 Laptop GPU, D3D11），WebGL 1.0，DPR=1，
+      dev server http://127.0.0.1:5173
+说明：本轮为“补丁前后同脚本对照”测试；修复前通过 `git stash` 临时还原 vendor 三个文件，
+      测试后已 `git stash pop` 恢复补丁并重新构建（补丁已确认在位：
+      index.ts / methods-render.ts / methods-render-glass-backdrop.ts 各含 sceneScrollChangedThisFrame 引用）。
+
+======================================================================
+一、vendor 与上游差异基线（修复前 / 修复后）
+======================================================================
+对照副本：d:/TarimEDU/Developm/yuyue/.audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer
+1. 修复前（HEAD 567b078）：vendor/renderer 与上游仅 3 个文件不同
+     methods-wallpaper.ts（S2 纹理注入补丁）
+     methods-dispose.ts（S8 dummyTex dispose 补丁）
+     methods-toggle.ts（S1-B removeToggleGroup 补丁）
+   合并 diff：180 行 / 6 个 hunk（记录于本轮工作记录）
+2. 修复后（本次补丁）：新增 3 个文件差异
+     index.ts（新增 sceneScrollChangedThisFrame 字段 + _lastBlurCacheScrollY 语义注释）
+     methods-render.ts（帧首计算帧级滚动标志，每帧一次更新 _lastBlurCacheScrollY）
+     methods-render-glass-backdrop.ts（scene 分支改为只读帧级标志，删除逐元素更新）
+   合并 diff（当前 vendor 相对上游全量差异）：vendor/VENDOR-DIFF-UPSTREAM.diff（241 行）
+   本补丁单独 diff：vendor/VENDOR-PATCH-R26.diff（61 行）
+
+======================================================================
+二、复现与修复对照（同一脚本、同一场景，wallpaper 路径）
+======================================================================
+场景（每个 Renderer 独立，DPR=1，blurCacheMissesPerFrame=3~4，useBlurCache=true）：
+  wallpaper 经 loadWallpaperFromSource 注入（深灰底）
+  scene 色块：b0 红(x=20) / b1 蓝(x=220)，场景玻璃 g0(x=25) / g1(x=225)
+  玻璃参数：independentBackdrop=false, blurRadius=8, chromaticAberration=false
+  观测：用 Proxy 包装 renderer.backdropBlurCache，记录每次 .get(key) 的命中与否；
+        像素读取 fboA（Y 翻转），颜色归类为 red/blue/magenta/green/white
+步骤：预热 → 静止帧 → 同帧“改 b1 为品红 + setScrollY(2)” → 滚动停止帧 → clearBackdropBlurCache 帧
+
+【修复前（vendor 无补丁）】
+  warm        : keys=[scene_g0_8_k, scene_g1_8_k]，g0=red, g1=blue，hits=6 misses=2
+  static      : scene_g0/scene_g1 各 HIT（静止帧缓存正常）
+  scrollChange: gets=[scene_g1_8_k:HIT]   ← 第二块玻璃命中旧缓存
+                g0=red, g1=blue           ← 品红未生效，仍是旧蓝（R-26 复现）
+  afterScroll : gets=[scene_g0_8_k:HIT, scene_g1_8_k:HIT]，g1=blue
+  afterClear  : gets=[scene_g0_8_k:MISS, scene_g1_8_k:MISS]，g1=magenta（清缓存后生效）
+
+【修复后（本次补丁）】
+  warm        : keys=[scene_g0_8_k, scene_g1_8_k]，g0=red, g1=blue，hits=6 misses=2（与修复前一致）
+  static      : scene_g0/scene_g1 各 HIT ×2，misses=0（静止场景仍正常命中缓存）
+  scrollChange: gets=[]                   ← 滚动帧内**完全不再查询** scene 缓存
+                g0=red, g1=magenta        ← 玻璃直接反映新场景内容，旧缓存未被使用
+                sceneScrollChangedThisFrame=true，scrollY=2
+  afterScroll : gets=[scene_g0_8_k:HIT, scene_g1_8_k:HIT]，g1=blue
+                （滚动停止后缓存命中恢复；条目仍是滚动前内容 → R-21 残留，见第五节）
+  afterClear  : gets=[scene_g0_8_k:MISS, scene_g1_8_k:MISS]，g1=magenta
+
+======================================================================
+三、多元素与遍历顺序一致性
+======================================================================
+1. 两个玻璃，顺序 g0→g1：scrollChange gets=[]，像素 red/magenta
+2. 两个玻璃，顺序 g1→g0（交换遍历顺序）：scrollChange gets=[]，像素 red/magenta
+   → 两种顺序结果完全一致；修复前两种顺序分别命中 scene_g1 / scene_g0（缺陷跟随第二个元素）
+3. 三个玻璃 g0→g1→g2：
+   warm: keys=[scene_g0_8_k, scene_g1_8_k, scene_g2_8_k]，hits=9 misses=3，像素 red/blue/green
+   static: 6 次 HIT，0 MISS（三个玻璃全部正常命中静止缓存）
+   scrollChange: gets=[]（三个玻璃全部跳过缓存），像素 red/magenta/green（三块都反映新场景）
+   settled: 6 次 HIT（缓存恢复命中）
+   contentOnly（仅变色不滚动）: 3 次 HIT，像素保持旧色（R-21，见第五节）
+
+======================================================================
+四、性能与行为边界
+======================================================================
+- 滚动帧：所有场景玻璃都跳过 scene cache（修复前是“第一个跳过、其余命中旧缓存”），
+  即滚动期间每帧重算场景模糊；仍受 `blurCacheMissesPerFrame=1` 的逐帧 miss 限流约束。
+- 静止帧：缓存命中行为与修复前完全一致（hits/misses 计数一致），未引入额外失效。
+- `useBlurCache` 全程保持 true；未调用全局 `clearBackdropBlurCache` 作为“修复手段”（仅对照组显式调用）；
+  未给 scene key 增加内容版本；未修改 Shader、blur 算法、绘制顺序、动画参数。
+
+======================================================================
+五、残留问题（明确不在本轮修复范围）
+======================================================================
+1. R-21（scene key 不含内容版本）：滚动期间内容变化后，缓存条目仍是旧内容；滚动停止后可能再次命中旧条目
+   （实测 afterScroll 帧 g1 回到 blue）。Stage/Host 侧通过“scene 层元素变化时统一 clearBackdropBlurCache()”
+   缓解（S1-C §7.1 已实现并验证 registryCacheInvalidations）；本补丁不改变该行为。
+2. 上游疑似行为（与本补丁无关，需在 S2 前单独定位）：当使用 `setBackgroundColor(...)` 而不是 wallpaper 时，
+   非玻璃 scene 元素（plain-rect）在**首帧之后不再被重绘**——实测首帧像素为色块颜色，
+   第二帧起 fboA 该区域为背景色，`markAllDirty()` 后仍复现；同一场景改用 wallpaper 路径则每帧正常重绘。
+   本补丁只改滚动判定，不涉及 plain-rect/背景绘制路径；该现象在补丁前后的表现一致。
+   影响：S2“页面表面进入 Scene”前必须单独确认，否则场景表面可能只在首帧可见。
+
+======================================================================
+六、应用回归（补丁后）
+======================================================================
+- /home：Stage ready，rendererCreated=1，registrySetElementsCalls=0，
+  canvases=[glass-stage, glass-tabbar-canvas]
+- 点击底栏“选座”→ #/book：page=book，旧底栏 glass canvas 正常，
+  tabFraction={fraction:1,target:1}，Stage 仍 ready
+- Stage live：elementIds=[]，blurCacheKeys=[]，useBlurCache=true
+- 控制台无 error / 未捕获异常
+
+======================================================================
+七、构建
+======================================================================
+npm run build：成功；136 modules transformed
+  dist/index.html 0.63 kB (gzip 0.43)
+  dist/assets/index-*.css 30.11 kB (gzip 6.46)
+  dist/assets/index-*.js 481.59 kB (gzip 147.52)（哈希随 __BUILD_TIME__ 变化）
+  唯一警告：vendor/renderer/index.ts "use client" directive ignored（既有）
+
+======================================================================
+八、清理
+======================================================================
+- `git stash` 临时还原已 `git stash pop` 恢复；工作区仅剩本轮补丁与两个差异文件
+- 未使用 Page 注入脚本（本次计数在页面内用 Proxy 完成）；未改浏览器视口/设备模拟
+- 临时 dev server 已在收尾时停止

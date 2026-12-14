@@ -527,8 +527,17 @@ export class LiquidGlassRenderer {
   /** Max cache-miss blurs allowed per frame. 1 = strictest (smoothest but
    *  slowest cache fill); higher = faster fill but bigger spikes. */
   blurCacheMissesPerFrame = 1
-  /** Tracks scrollY between frames — scene blur cache disabled when scrolling. */
+  /** [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] The scrollY value as of
+   *  the last rendered frame. Updated ONCE per frame in render().
+   *  Previously it was updated per element inside resolveBackdropTex, which
+   *  made the second scene glass of the same frame believe the scene was
+   *  static and hit a stale scene cache (R-26). */
   _lastBlurCacheScrollY = 0
+  /** [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] True when the current
+   *  frame is the first frame after a scroll position change. Computed ONCE
+   *  per frame in render() and read (never written) by resolveBackdropTex, so
+   *  every scene glass element of a frame agrees on whether the scene moved. */
+  sceneScrollChangedThisFrame = false
   /** Debug: when true, cached blur textures are masked with a checkerboard
    *  pattern (even cells keep blur content, odd cells cleared to transparent).
    *  This lets you visually compare blur vs no-blur in the live render. */

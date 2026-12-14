@@ -39,7 +39,16 @@ export const renderMethods = {
     // this on every cache miss; when it exceeds the budget, further misses
     // fall back to didBlur=false (deferred to a later frame).
     this._blurCacheMissesThisFrame = 0
-    if (this.allDirty || this.scrollY !== this.lastRenderedScrollY) {
+    // [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] Frame-level scroll
+    // decision. Computed ONCE per frame and shared by every element:
+    // previously resolveBackdropTex compared scrollY against
+    // _lastBlurCacheScrollY per element and updated it immediately, so the
+    // first scene glass consumed the "scrolling" state and every following
+    // glass of the SAME frame hit a stale scene cache (R-26).
+    const sceneScrollChangedThisFrame = this.scrollY !== this.lastRenderedScrollY
+    this.sceneScrollChangedThisFrame = sceneScrollChangedThisFrame
+    this._lastBlurCacheScrollY = this.scrollY
+    if (this.allDirty || sceneScrollChangedThisFrame) {
       this.dirtyRectsThisFrame.push({
         x: 0, y: 0, w: this.cssWidth, h: this.cssHeight,
         source: this.allDirty ? 'all_dirty' : 'scroll',

@@ -1,0 +1,61 @@
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/index.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/index.ts	2026-12-14 20:30:32.518454500 +0800
+@@ -527,8 +527,17 @@
+   /** Max cache-miss blurs allowed per frame. 1 = strictest (smoothest but
+    *  slowest cache fill); higher = faster fill but bigger spikes. */
+   blurCacheMissesPerFrame = 1
+-  /** Tracks scrollY between frames — scene blur cache disabled when scrolling. */
++  /** [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] The scrollY value as of
++   *  the last rendered frame. Updated ONCE per frame in render().
++   *  Previously it was updated per element inside resolveBackdropTex, which
++   *  made the second scene glass of the same frame believe the scene was
++   *  static and hit a stale scene cache (R-26). */
+   _lastBlurCacheScrollY = 0
++  /** [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] True when the current
++   *  frame is the first frame after a scroll position change. Computed ONCE
++   *  per frame in render() and read (never written) by resolveBackdropTex, so
++   *  every scene glass element of a frame agrees on whether the scene moved. */
++  sceneScrollChangedThisFrame = false
+   /** Debug: when true, cached blur textures are masked with a checkerboard
+    *  pattern (even cells keep blur content, odd cells cleared to transparent).
+    *  This lets you visually compare blur vs no-blur in the live render. */
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render.ts	2026-12-14 20:30:32.526646300 +0800
+@@ -39,7 +39,16 @@
+     // this on every cache miss; when it exceeds the budget, further misses
+     // fall back to didBlur=false (deferred to a later frame).
+     this._blurCacheMissesThisFrame = 0
+-    if (this.allDirty || this.scrollY !== this.lastRenderedScrollY) {
++    // [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] Frame-level scroll
++    // decision. Computed ONCE per frame and shared by every element:
++    // previously resolveBackdropTex compared scrollY against
++    // _lastBlurCacheScrollY per element and updated it immediately, so the
++    // first scene glass consumed the "scrolling" state and every following
++    // glass of the SAME frame hit a stale scene cache (R-26).
++    const sceneScrollChangedThisFrame = this.scrollY !== this.lastRenderedScrollY
++    this.sceneScrollChangedThisFrame = sceneScrollChangedThisFrame
++    this._lastBlurCacheScrollY = this.scrollY
++    if (this.allDirty || sceneScrollChangedThisFrame) {
+       this.dirtyRectsThisFrame.push({
+         x: 0, y: 0, w: this.cssWidth, h: this.cssHeight,
+         source: this.allDirty ? 'all_dirty' : 'scroll',
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render-glass-backdrop.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-glass-backdrop.ts	2026-12-14 20:30:32.521913500 +0800
+@@ -416,8 +416,15 @@
+     // with scroll. Instead of keying by scrollY (creates one entry per pixel),
+     // we DON'T cache scene blur when scrolling. Only cache when scrollY
+     // hasn't changed since last frame (static scene).
+-    const isScrolling = this.scrollY !== this._lastBlurCacheScrollY
+-    this._lastBlurCacheScrollY = this.scrollY
++    // [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] Read-only frame-level
++    // decision. The flag is computed once per frame in render() and the
++    // per-element update of _lastBlurCacheScrollY is gone, so every scene
++    // glass of a frame sees the SAME value (fixes R-26: the second glass
++    // used to hit a stale scene cache within the same frame).
++    // The fallback keeps the check correct when resolveBackdropTex is called
++    // outside a render() frame (debug paths).
++    const isScrolling =
++      this.sceneScrollChangedThisFrame || this.scrollY !== this._lastBlurCacheScrollY
+     // Cache key: CSS px radius (NOT × dpr) quantized to 0.1 — same convention
+     // as the independent (wallpaper) path. dpr only affects the blur texture's
+     // pixel resolution, not the visual blur strength, so the same CSS radius

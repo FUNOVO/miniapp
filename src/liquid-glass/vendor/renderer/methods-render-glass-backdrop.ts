@@ -416,8 +416,15 @@ export function resolveBackdropTex(
     // with scroll. Instead of keying by scrollY (creates one entry per pixel),
     // we DON'T cache scene blur when scrolling. Only cache when scrollY
     // hasn't changed since last frame (static scene).
-    const isScrolling = this.scrollY !== this._lastBlurCacheScrollY
-    this._lastBlurCacheScrollY = this.scrollY
+    // [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] Read-only frame-level
+    // decision. The flag is computed once per frame in render() and the
+    // per-element update of _lastBlurCacheScrollY is gone, so every scene
+    // glass of a frame sees the SAME value (fixes R-26: the second glass
+    // used to hit a stale scene cache within the same frame).
+    // The fallback keeps the check correct when resolveBackdropTex is called
+    // outside a render() frame (debug paths).
+    const isScrolling =
+      this.sceneScrollChangedThisFrame || this.scrollY !== this._lastBlurCacheScrollY
     // Cache key: CSS px radius (NOT × dpr) quantized to 0.1 — same convention
     // as the independent (wallpaper) path. dpr only affects the blur texture's
     // pixel resolution, not the visual blur strength, so the same CSS radius

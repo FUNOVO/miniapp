@@ -1054,3 +1054,18 @@ TabBar.vue（保留）
 | R-26（§8.5/D5） | **已复现、未修复**：两个场景玻璃+滚动+内容变化时，第二个玻璃命中旧 `scene_*` 缓存；交换顺序后命中跟随第二个元素；给出帧首统一滚动标志的最小 patch 方案 | S3 硬门禁仍关闭；本轮未修改 `useBlurCache`、未全局关闭 blur cache、未新增 vendor patch |
 | 提交副作用顺序（§8.5.6） | setElements 失败可回滚元素表；toggle 清理失败局部隔离；缓存清理失败可回滚元素表但已发生的 group/cache 副作用不可完整回滚 | 不宣称原子事务；详细顺序与计数见文档 13 §7.3 与 QA §七 |
 | §15 前置检查清单状态 | 第 4、5、7、8、10、11、12 项在本轮范围内进一步验证/落地；第 1、2、3、6、9、13 项仍沿用 S1-A/B 结果 | 仅追加状态说明；原表历史记录保留；S2/S3 未开始 |
+
+---
+
+## 第十三轮修订说明（S1-D：R-26 修复后追加；历史审计结论保留）
+
+> 本节为第十三轮（S1-D，R-26 缓存一致性缺陷修复）后的追加修订，不修改/不删除前文历史结论。实施细节见 `migration-docs/14-s1-d-r26-cache-scroll-fix.md`，数值见 `migration-docs/qa/s1-d-r26-tests.txt`。
+
+| 项 | 第十三轮实际情况 | 对本文的说明 |
+|---|---|---|
+| R-26（§8.5.3–8.5.6 / D5 / Q3） | **已复现并已修复**：同脚本修复前后对照——修复前同帧“改色块 + `setScrollY(2)`”时第二块场景玻璃命中旧 `scene_*` 缓存且像素为旧色（交换遍历顺序后命中跟随第二个元素）；修复后滚动帧不再查询 scene 缓存、玻璃像素直接反映新场景内容；静止帧缓存命中数与修复前一致 | §8.5.3/§8.5.4 的复现与判据已执行并留存记录；S3 硬门禁中“复现与验证”一项完成，**S1 随之关闭**；R-21（scene key 无内容版本）仍未修，见下 |
+| vendor 补丁 | 新增最小补丁：`index.ts` 新增 `sceneScrollChangedThisFrame`；`methods-render.ts` 帧首统一计算滚动标志并每帧一次更新 `_lastBlurCacheScrollY`；`methods-render-glass-backdrop.ts` scene 分支改为只读帧级标志 | 已登记 `VENDOR.md` §3.4；单独 diff `VENDOR-PATCH-R26.diff`；全量上游差异 `VENDOR-DIFF-UPSTREAM.diff`（含 S2/S8/S1-B/S1-D 四个补丁）；未改 `useBlurCache`、未改 scene key、未清缓存、未改 Shader/算法/动画参数 |
+| 性能取舍 | 滚动帧内所有场景玻璃都放弃 scene cache（原先第一个跳过、其余命中旧缓存），每帧重算模糊，仍受 `blurCacheMissesPerFrame=1` 限流；静止路径完全不变 | 正确性优先；与 R-30（全局 `useBlurCache` 开关）的取舍需在 S2/S3 结合真实场景规模实测 |
+| 残留 R-21 | 滚动期间内容变化后缓存条目仍是旧内容，滚动停止后可能再次命中旧条目 | §8.5.6 的“注册表 scene 变化统一清缓存”已由 Host 实现（S1-C §7.1），本补丁不改变该行为；R-21 保持开放 |
+| 新发现（与本补丁无关） | 使用 `setBackgroundColor(...)` 而非 wallpaper 时，非玻璃 scene 元素（plain-rect）在首帧之后不再被重绘（`markAllDirty()` 后仍复现）；改用 wallpaper 路径则每帧正常重绘 | S2“页面表面进入 Scene”前必须单独定位，否则场景表面可能只在首帧可见；本轮不做额外 vendor 改动 |
+| S1 状态 | S1-A / S1-B / S1-C / S1-D 全部完成 | **S1 正式关闭**；下一轮进入 S2（页面背景、卡片、面板等视觉表面逐步进入 Scene）；S2/S3 本轮未开始 |

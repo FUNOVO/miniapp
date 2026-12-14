@@ -51,6 +51,8 @@
 > **第十一轮更新（2026-12-14）**：S1-A（`d288e82`）与 S1-B 已完成。R-25 的 vendor 最小接口已落地为 `removeToggleGroup(groupId): boolean`（`vendor/VENDOR.md` §3.3），注册表按 owner 自动清理其 groupIds 并经真实 Renderer 验证首帧落位与其他组隔离；R-25 仍需在 S3 底栏迁入常驻 Stage 后做整体迁移回归，暂不标为完全关闭。R-26 **仍未复现/未修复**，仅建立注册表→Host 的场景变更标记与缓存失效所有权边界（未修改 `useBlurCache`、未全局关闭 blur cache），S3 前硬门禁不变。其余风险保持开放，未标记为解决。详见 `12-s1-b-element-registry.md`、`qa/s1-b-tests.txt`。
 >
 > **第十二轮更新（2026-12-14）**：S1-C 完成。R-26 **已复现但未修复**：两个场景玻璃 + 同帧滚动/内容变化时第二个玻璃命中旧 `scene_*` 缓存，交换玻璃顺序后命中跟随第二个元素；最小修复方案为 render 帧首统一计算滚动标志，待评审并单独登记 vendor patch；S3 门禁仍关闭。R-27 的 resize 防抖（100ms）和 DPR/visualViewport 区分已实现并通过桌面验证，真机地址栏/键盘仍待验证。R-29 增加 Vue 服务在 failed/context-lost/卸载后的安全不可用语义（不提供自动 reinit）。R-30 保持开放。详见 `13-s1-c-viewport-scroll-lifecycle.md`、`qa/s1-c-tests.txt`。
+>
+> **第十三轮更新（2026-12-14）**：R-26 **已修复**（S1-D）：以最小 vendor 补丁把 scene 模糊缓存的滚动判定改为帧级 `sceneScrollChangedThisFrame`（`index.ts` / `methods-render.ts` / `methods-render-glass-backdrop.ts`），登记于 `VENDOR.md` §3.4 与 `VENDOR-PATCH-R26.diff`；同脚本修复前后对照证明：修复前第二块玻璃命中旧缓存且显示旧色，修复后滚动帧不再查询缓存且玻璃反映新场景内容，静止帧命中行为不变。**S1 随之关闭**，下一轮可进入 S2。R-21 仍开放（scene key 无内容版本，滚动期间内容变化后可能再次命中旧条目，由 Host 的 scene 变化清缓存缓解）；R-27/R-29/R-30 状态不变；另新发现 plain-rect 在 `setBackgroundColor` 路径下首帧后不再重绘，S2 前需单独定位。详见 `14-s1-d-r26-cache-scroll-fix.md`、`qa/s1-d-r26-tests.txt`。
 
 **R-21–R-30 状态与处理阶段（第九轮）**
 
@@ -524,6 +526,20 @@
 **对策**：所有全局字段只允许 Host 修改；S1 用 wallpaper 纹理而非 `setBackgroundColor`；缓存策略按 `10` §8.5 审查后再实施；多玻璃场景预热/分帧策略留待 S3 实测。
 
 **验证**：`10` §13 Q3、Q4、Q6。
+
+---
+
+### R-31 · 非玻璃场景元素在 backgroundColor 路径下首帧后不再重绘（S2 前必须定位）
+
+**第十三轮发现（2026-12-14）**：真实 Renderer 实测发现，当使用 `setBackgroundColor(...)`（而非 `loadWallpaperFromSource()` 注入 wallpaper）作为背景时，非玻璃 scene 元素（`kind:'plain-rect'`）**只在第一帧被绘制**：首帧 fboA 中该区域为色块颜色，第二帧起恢复为背景色；调用 `markAllDirty()` 后仍复现（`dirtyElementIds` 为空、`allDirty` 已生效）。同一场景改用 wallpaper 路径则每帧正常重绘，颜色变更立即可见。
+
+**影响**：S2“页面背景/卡片/面板等视觉表面进入 Scene”若走 backgroundColor 路径，场景表面可能只在首帧可见；也影响 R-21 的场景内容变更验证口径（此前 P0/P1 的场景色变更实验使用 wallpaper 路径）。
+
+**证据与范围**：`migration-docs/qa/s1-d-r26-tests.txt` §五；该现象与 S1-D 的 R-26 补丁无关（补丁仅涉及滚动判定，未触及 plain-rect/背景绘制路径，补丁前后表现一致），本轮未做额外 vendor 改动。
+
+**对策**：S2 开始前单独定位（优先比较 `renderBackground()` 的两条路径在 GL 状态/绘制顺序上的差异）；在此之前，Stage 的 Scene 底图继续使用 wallpaper 纹理注入（S1-C 已遵循），避免依赖 `setBackgroundColor`。
+
+**验证**：S2 首个场景表面落地前，用“改色 → 连续两帧读 fboA”的用例确认非玻璃表面逐帧重绘。
 
 ---
 
