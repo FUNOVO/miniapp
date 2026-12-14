@@ -1,0 +1,623 @@
+<script setup>
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import AppIcon from '../components/AppIcon.vue'
+import NoticeBar from '../components/NoticeBar.vue'
+import { SLOTS } from '../data/library'
+import { isSeatTaken, loadAllSeats, loadAnnouncements, loadMeta, loadMine, phaseOf, store } from '../stores/booking'
+import { shouldPopup, suppressNotice, suppressedIds } from '../lib/notice'
+import { addDays, formatDayCN, minutesOf, todayISO } from '../lib/time'
+
+const now = ref(Date.now())
+const noticeOpen = ref(false)
+const popupItems = ref([])
+let timer = null
+
+onMounted(() => {
+  loadMine()
+  timer = setInterval(() => {
+    now.value = Date.now()
+  }, 30000)
+})
+
+onUnmounted(() => {
+  if (timer) clearInterval(timer)
+})
+
+const nowDate = computed(() => new Date(now.value))
+
+const isOpen = computed(() => {
+  const mins = nowDate.value.getHours() * 60 + nowDate.value.getMinutes()
+  return mins >= 8 * 60 && mins < 22 * 60
+})
+
+const greeting = computed(() => {
+  const hour = nowDate.value.getHours()
+  if (hour < 6) return '夜深了'
+  if (hour < 11) return '早上好'
+  if (hour < 14) return '中午好'
+  if (hour < 18) return '下午好'
+  return '晚上好'
+})
+
+/** 首页统计使用当前或下一个时段，闭馆后顺延到明天。 */
+const preview = computed(() => {
+  const mins = nowDate.value.getHours() * 60 + nowDate.value.getMinutes()
+  const slot = SLOTS.find((item) => minutesOf(item.end) > mins)
+  if (slot) return { date: todayISO(), slot, label: '今日' }
+  return { date: addDays(todayISO(), 1), slot: SLOTS[0], label: '明日' }
+})
+
+const areaCards = computed(() =>
+  store.areas.map((area) => {
+    const seats = area.seats || []
+    const free = seats.filter(
+      (seat) => !isSeatTaken(area.id, seat.id, preview.value.date, preview.value.slot.id),
+    ).length
+    return { ...area, free, total: seats.length }
+  }),
+)
+
+// 区域来自后端，加载完再拉占用
+onMounted(async () => {
+  await loadMeta()
+  loadAllSeats(preview.value.date)
+
+  // 公告：首屏弹窗只弹一次（本次会话），已被"不再弹出"的公告直接过滤
+  const list = await loadAnnouncements()
+  const suppressed = new Set(suppressedIds())
+  popupItems.value = (list || []).filter((item) => !suppressed.has(String(item.id)))
+  if (shouldPopup(popupItems.value)) noticeOpen.value = true
+})
+
+function dismissNotice() {
+  noticeOpen.value = false
+}
+
+function dismissNoticeForever() {
+  popupItems.value.forEach((item) => suppressNotice(item.id))
+  noticeOpen.value = false
+}
+
+// 预统计的日期/时段变了就重新拉占用（首屏与跨天都会触发）
+watch(
+  () => `${preview.value.date}|${preview.value.slot.id}`,
+  () => {
+    if (store.areas.length) loadAllSeats(preview.value.date)
+  },
+)
+
+const totalFree = computed(() => areaCards.value.reduce((sum, area) => sum + area.free, 0))
+
+const nextReservation = computed(() => {
+  const upcoming = store.reservations
+    .filter((item) => phaseOf(item) === 'upcoming')
+    .sort((a, b) => `${a.date} ${a.start}`.localeCompare(`${b.date} ${b.start}`))
+  return upcoming[0] || null
+})
+</script>
+
+<template>
+  <div class="page home">
+    <NoticeBar :items="store.announcements" />
+
+    <section class="hero">
+      <div class="hero-top">
+        <div class="brand">
+          <AppIcon name="book" :size="17" />
+          <span>图书馆预约</span>
+        </div>
+        <span class="open-pill" :class="{ closed: !isOpen }">
+          <i aria-hidden="true" />
+          {{ isOpen ? '开放中' : '已闭馆' }}
+        </span>
+      </div>
+
+      <p class="hero-greet">{{ greeting }}，{{ store.user ? store.user.name : '同学' }}</p>
+      <h1>找个安静的位置<br />开始今天的学习</h1>
+      <p class="hero-sub">08:00 — 22:00 · 可预约未来 7 天</p>
+
+      <div class="hero-cta-row">
+        <router-link class="btn hero-cta" to="/book">
+          立即选座
+          <AppIcon name="chevron" :size="16" />
+        </router-link>
+        <router-link class="btn hero-ghost" to="/mine">我的预约</router-link>
+      </div>
+    </section>
+
+    <div class="home-body">
+      <div class="quick-stats card">
+        <div>
+          <b>{{ totalFree }}</b>
+          <span>{{ preview.label }}空闲座位</span>
+        </div>
+        <i class="divider" aria-hidden="true" />
+        <div>
+          <b>{{ areaCards.length }}</b>
+          <span>开放区域</span>
+        </div>
+        <i class="divider" aria-hidden="true" />
+        <div>
+          <b>7</b>
+          <span>天可预约</span>
+        </div>
+      </div>
+
+      <router-link
+        v-if="nextReservation"
+        class="next-card card"
+        :to="{ name: 'detail', params: { id: nextReservation.id } }"
+      >
+        <span class="next-tag">下一场</span>
+        <div class="next-main">
+          <strong>{{ nextReservation.seatId }} · {{ nextReservation.areaName }}</strong>
+          <p>{{ formatDayCN(nextReservation.date) }} · {{ nextReservation.start }} — {{ nextReservation.end }}</p>
+        </div>
+        <AppIcon name="chevron" :size="16" />
+      </router-link>
+
+      <section>
+        <div class="section-head">
+          <h2>选择区域</h2>
+          <span class="more">{{ preview.label }} {{ preview.slot.start }} 时段</span>
+        </div>
+        <div class="area-list">
+          <router-link
+            v-for="area in areaCards"
+            :key="area.id"
+            class="area-row card"
+            :to="{ path: '/book', query: { area: area.id } }"
+          >
+            <span class="area-ico" :class="area.tone">
+              <AppIcon :name="area.icon" :size="20" />
+            </span>
+            <div class="area-main">
+              <strong>{{ area.name }}</strong>
+              <small>{{ area.floor }} · {{ area.desc }}</small>
+            </div>
+            <div class="area-stat">
+              <b>{{ area.free }}</b>
+              <small>空闲</small>
+            </div>
+            <AppIcon class="chev" name="chevron" :size="16" />
+          </router-link>
+        </div>
+        <p v-if="!areaCards.length" class="area-empty">
+          {{ store.error || '暂无开放区域。请联系管理员在管理系统中添加场所与座位。' }}
+        </p>
+      </section>
+
+      <section v-if="store.announcements.length">
+        <div class="section-head">
+          <h2>入馆公告</h2>
+        </div>
+        <ul class="notice card">
+          <li v-for="(item, index) in store.announcements" :key="item.id">
+            <span class="notice-no">{{ String(index + 1).padStart(2, '0') }}</span>
+            <div>
+              <strong>{{ item.title }}</strong>
+              <p>{{ item.content }}</p>
+            </div>
+          </li>
+        </ul>
+      </section>
+
+      <p class="home-foot">座位预约 · 到馆签到 · 文明使用</p>
+    </div>
+
+    <div v-if="noticeOpen" class="notice-mask" role="dialog" aria-modal="true" aria-label="公告">
+      <div class="notice-dialog">
+        <h3>公告</h3>
+        <div class="notice-scroll">
+          <article v-for="item in popupItems" :key="item.id">
+            <strong>{{ item.title }}</strong>
+            <p v-if="item.content">{{ item.content }}</p>
+          </article>
+        </div>
+        <div class="notice-actions">
+          <button type="button" class="btn notice-ghost" @click="dismissNoticeForever">
+            我知道了，后续不再弹出
+          </button>
+          <button type="button" class="btn primary" @click="dismissNotice">我知道了</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.hero {
+  position: relative;
+  padding: 22px 20px 56px;
+  overflow: hidden;
+  color: #f3faf7;
+  background:
+    radial-gradient(120% 90% at 88% 0%, rgba(226, 163, 60, 0.34), transparent 55%),
+    linear-gradient(150deg, #119a8c 0%, #0f766e 46%, #0b5751 100%);
+  border-radius: 0 0 30px 30px;
+}
+
+.hero::after {
+  position: absolute;
+  right: -70px;
+  bottom: -110px;
+  width: 260px;
+  height: 260px;
+  content: '';
+  border: 34px solid rgba(255, 255, 255, 0.07);
+  border-radius: 50%;
+}
+
+.hero-top {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.brand {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  padding: 6px 12px 6px 9px;
+  font-size: 13px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+}
+
+.open-pill {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: #eafff8;
+  background: rgba(9, 50, 44, 0.35);
+  border-radius: 999px;
+}
+
+.open-pill i {
+  width: 6px;
+  height: 6px;
+  background: #5eead4;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgba(94, 234, 212, 0.2);
+}
+
+.open-pill.closed i {
+  background: #fcd34d;
+  box-shadow: 0 0 0 3px rgba(252, 211, 77, 0.18);
+}
+
+.hero-greet {
+  position: relative;
+  z-index: 1;
+  margin-top: 26px;
+  font-size: 13px;
+  opacity: 0.75;
+}
+
+.hero h1 {
+  position: relative;
+  z-index: 1;
+  margin-top: 8px;
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1.38;
+  letter-spacing: 0.4px;
+}
+
+.hero-sub {
+  position: relative;
+  z-index: 1;
+  margin-top: 10px;
+  font-size: 12px;
+  opacity: 0.72;
+}
+
+.hero-cta-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.hero-cta {
+  height: 46px;
+  padding: 0 22px;
+  color: var(--primary-dark);
+  background: #fff;
+  border-color: transparent;
+  box-shadow: 0 10px 24px rgba(4, 45, 38, 0.22);
+}
+
+.hero-ghost {
+  height: 46px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.home-body {
+  position: relative;
+  z-index: 2;
+  padding: 0 16px;
+  margin-top: -30px;
+}
+
+.quick-stats {
+  display: flex;
+  align-items: center;
+  padding: 15px 6px;
+  text-align: center;
+  border-radius: 18px;
+}
+
+.quick-stats > div {
+  flex: 1;
+}
+
+.quick-stats b {
+  display: block;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.quick-stats span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.divider {
+  width: 1px;
+  height: 26px;
+  background: var(--line);
+}
+
+.next-card {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 14px 16px;
+  margin-top: 14px;
+}
+
+.next-tag {
+  flex: none;
+  padding: 3px 8px;
+  font-size: 10px;
+  color: #8a5a09;
+  background: #fdf3dd;
+  border-radius: 999px;
+}
+
+.next-main {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.next-main strong {
+  font-size: 13px;
+}
+
+.next-main p {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.area-list {
+  display: grid;
+  gap: 10px;
+}
+
+.area-empty {
+  margin: 0;
+  padding: 18px 16px;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: #7b8a83;
+  text-align: center;
+  background: #f7faf8;
+  border: 1px dashed #dbe4de;
+  border-radius: 14px;
+}
+
+.area-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 13px 14px;
+  transition: transform 0.15s ease;
+}
+
+.area-row:active {
+  transform: scale(0.99);
+}
+
+.area-ico {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-radius: 13px;
+}
+
+.area-ico.b {
+  color: #b07816;
+  background: #fdf3e2;
+}
+
+.area-ico.c {
+  color: #3b64b5;
+  background: #ebf0fb;
+}
+
+.area-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.area-main strong {
+  display: block;
+  font-size: 14px;
+}
+
+.area-main small {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.area-stat {
+  text-align: right;
+}
+
+.area-stat b {
+  display: block;
+  font-size: 16px;
+  color: var(--primary);
+}
+
+.area-stat small {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.chev {
+  color: #c3cdc6;
+}
+
+.notice {
+  padding: 6px 16px;
+}
+
+.notice li {
+  display: flex;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.notice li:last-child {
+  border-bottom: 0;
+}
+
+.notice-no {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border-radius: 7px;
+}
+
+.notice strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.notice p {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+
+.home-foot {
+  margin: 26px 0 4px;
+  font-size: 11px;
+  color: #a9b3ad;
+  text-align: center;
+}
+
+/* ---------- 公告弹窗 ---------- */
+.notice-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(12, 28, 24, 0.45);
+  backdrop-filter: blur(2px);
+}
+
+.notice-dialog {
+  width: 100%;
+  max-width: 420px;
+  max-height: 76vh;
+  padding: 20px 18px 14px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+.notice-dialog h3 {
+  margin-bottom: 10px;
+  font-size: 16px;
+  color: var(--ink);
+}
+
+.notice-scroll {
+  overflow-y: auto;
+  margin-bottom: 14px;
+}
+
+.notice-scroll article + article {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+
+.notice-scroll strong {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.notice-scroll p {
+  margin-top: 5px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+}
+
+.notice-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.notice-actions .btn {
+  flex: 1;
+  font-size: 13px;
+}
+
+.notice-ghost {
+  color: var(--muted);
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+</style>
