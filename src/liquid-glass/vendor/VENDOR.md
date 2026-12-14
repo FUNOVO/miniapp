@@ -42,6 +42,7 @@
 | S1-D | `renderer/index.ts`、`renderer/methods-render.ts`、`renderer/methods-render-glass-backdrop.ts` | 见 §3.4（R-26：scene 模糊缓存的“是否在滚动”判定改为帧级 `sceneScrollChangedThisFrame`） | `methods-render-glass-backdrop.ts:419-420` 逐元素比较并更新 `_lastBlurCacheScrollY`，导致同帧第二个场景玻璃误判为静态并命中旧缓存 |
 | S1-E | `renderer/methods-render-background.ts` | 见 §3.5（R-31：solid 背景路径解绑纹理单元 0，消除帧缓冲/纹理反馈回路导致 draw 被丢弃） | `methods-render-background.ts` 的 `backgroundColor` 分支不重绑纹理单元，而上一帧末尾的 `drawCopy(curTex)` 把场景纹理留在单元 0 |
 | S1-E | `renderer/index.ts`、`methods-elements.ts`、`methods-render-glass-backdrop.ts`、`methods-scroll.ts`、`methods-wallpaper.ts` | 见 §3.6（R-21：scene 模糊缓存条目带 scene 内容版本，内容变化即失效） | scene key `scene_<id>_<qRadius>_<k|g>` 不含内容版本，旧条目在滚动停止后会被重新命中 |
+| S1-F | `renderer/index.ts`、`methods-elements.ts`、`methods-dirty.ts`、`methods-animation.ts` | 见 §3.7（S1-F：场景签名改为整份配置规范化 + 运行期状态依赖表面） | S1-E 的签名只覆盖少数字段，`enterProgress`/`scroll`/`text.maxLines` 等未纳入 |
 
 ### 3.1 S2 补丁（M2：纹理注入）
 
@@ -159,6 +160,37 @@
   不会被版本机制发现；此时仍需由上层（Host/Stage）显式失效缓存。
 - **差异文件**：本轮相对上一提交的差异 → `vendor/VENDOR-PATCH-S1E-R21.diff`（161 行）；
   当前 vendor 相对上游的**全量**差异（S2 / S8 / S1-B / S1-D / S1-E）→ `vendor/VENDOR-DIFF-UPSTREAM.diff`（401 行）。
+
+### 3.7 S1-F 补丁（场景签名覆盖补齐 + 运行期状态依赖）
+
+> 第十四轮审查意见：S1-E 的 `sceneSurfaceSignature()` 只覆盖少数字段（缺 `enterProgress`、
+> `enterStretchFactor`、`scroll`、`text.maxLines`、`text.icon` 等），无法保证未来所有表面变化都能失效缓存。
+> 本补丁只补齐覆盖范围，不改变 R-21/R-26 的机制。
+
+- **1）整份配置的规范化签名**（`methods-elements.ts`）
+  - 新增 `NON_VISUAL_SURFACE_FIELDS = { hitRect, id }` 与 `canonicalValue()`（键排序的确定性序列化，
+    语义与 JSON 一致：undefined/function/symbol 视为缺省）。
+  - `sceneSurfaceSignature(el)` 改为：玻璃元素（`button` / `glass-shape`）返回 `''`；
+    非玻璃表面（`plain-rect` / `progressive-blur` / `text`）返回 **整份元素配置的规范化签名**。
+  - 覆盖范围因此自动包含：`rect`、`clipRect`、`cornerRadius`、`useContinuousSdf`、
+    `enterProgress` / `enterSafeProgress` / `enterStretchFactor`、`scroll`、`plainRect.color`、
+    `progressiveBlur.*`、以及 text 的全部字段（`content` / `color` / `fontSizePx` / `fontWeight` /
+    `align` / `wrap` / `maxLines` / `valign` / `paddingPx` / `halo` / `icon`）。
+  - 未来新增的绘制相关字段会自动进入签名，无需再逐轮补审计。
+- **2）运行期状态依赖的表面**（`index.ts`、`methods-elements.ts`、`methods-dirty.ts`、`methods-animation.ts`）
+  - `setButtons()` 维护两个集合：`surfaceIds`（非玻璃表面元素 id）、`surfaceGroupIds`
+    （驱动表面的 toggle 组：`isToggleTrack` / `isSliderFill` / `isBottomTabContent`）。
+  - `markElementDirty(id)`：若 id 属于 `surfaceIds` → `sceneContentVersion++`
+    （表面被标脏 = 其像素变了：按压着色、动画填充、文本重栅格化）。
+  - 动画循环：若正在动画的 toggle 组属于 `surfaceGroupIds` → `sceneContentVersion++`
+    （轨道颜色 / 填充宽度 / tab 内容缩放随分数变化，配置未变但场景内容在变）。
+- **不改动**：不改 `useBlurCache`、不清 `backdropBlurCache`、不改 scene key 格式、
+  不改 `blurCacheMissesPerFrame`、不改 Shader / blur 算法 / 绘制顺序 / 动画参数、不新增公开 API；
+  玻璃元素变化**仍然不**失效 scene cache（决策 4）。
+- **代价与残留**：动画表面（`enterProgress` 等）每帧改配置 → 每帧版本自增 → scene 缓存逐帧重算
+  （正确但有成本，需在 S2 真实规模下评估）；规范化签名开销随元素数线性增长（当前元素数个位数，实测无感知）。
+- **差异文件**：本轮相对上一提交的差异 → `vendor/VENDOR-PATCH-S1F.diff`（161 行）；
+  当前 vendor 相对上游的**全量**差异（S2 / S8 / S1-B / S1-D / S1-E / S1-F）→ `vendor/VENDOR-DIFF-UPSTREAM.diff`（488 行）。
 
 ## 4. 上游已知问题（来自 `worklog.md` 阅读结论）
 

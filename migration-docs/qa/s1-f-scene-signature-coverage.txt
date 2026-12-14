@@ -1,0 +1,79 @@
+S2 前置 · 场景签名覆盖补齐（S1-F，第十五轮） · 验证记录
+环境：IDE 内置 Chromium（ANGLE / NVIDIA RTX 3050 Laptop GPU, D3D11），WebGL 1.0，DPR=1，
+      dev server http://127.0.0.1:5173
+测量方式：
+  - 版本：renderer.sceneContentVersion（表面内容变化应自增）
+  - 缓存失效：包装 renderer.blurTexture 统计真正重算模糊的次数（misses）；
+    Proxy 包装 renderer.backdropBlurCache 统计查表次数（lookups）
+  - 像素：绑定 renderer.fboA 后 readPixels（Y 翻转），颜色归类
+说明：本轮只补齐“场景签名覆盖范围”，不改变 R-21/R-26 的机制与结论。
+
+======================================================================
+一、字段覆盖针对性用例（真实 Renderer，wallpaper 路径，blurCacheMissesPerFrame=4）
+======================================================================
+每个用例：场景表面 + 一块采样该场景的玻璃 → 预热 3 帧（缓存建立）→ 改变一个字段 →
+setElements → 渲染 1 帧 → 读取版本增量 / misses / 采样点像素。
+判定标准：凡是**影响绘制结果**的字段 → 版本必须自增且必须 miss（缓存失效）；
+        纯非视觉字段 → 不应自增、不应 miss。
+
+  字段（表面类型）                       版本Δ  misses  采样点像素变化
+  plainRect_color                       1      1      red → blue                 ✔
+  plainRect_posX (rect.x)               1      1      red → 背景色（色块已移出采样点）✔
+  plainRect_size (rect.w/h)              2      1      red（尺寸变化）             ✔
+  plainRect_clipRect                    1      1      red → 背景色（被裁剪）      ✔
+  plainRect_cornerRadius                2      1      red                         ✔
+  plainRect_enterProgress               2      1      red → (102,22,22)（位移）    ✔
+  plainRect_enterSafeProgress           2      1      red                         ✔
+  plainRect_enterStretchFactor          2      1      red → (102,22,22)            ✔
+  plainRect_scroll (false→true)         1      1      red → 背景色（滚动态语义）  ✔
+  plainRect_useContinuousSdf            2      1      red                         ✔
+  text_content                          1      1      (29,29,29) → (46,145,85)   ✔
+  text_color                            1      1      （采样点未落在字形上）      ✔
+  text_fontSizePx                       1      1      （同上）                    ✔
+  text_maxLines                         1      1      （同上）                    ✔
+  text_icon                             1      1      → (64,255,140)（出现图标）   ✔
+  text_align                            1      1      → (46,145,85)              ✔
+  text_halo                             1      1      → (84,84,84)               ✔
+  progressiveBlur_blurRadius             1      1      （同上）                    ✔
+  非视觉字段 hitRect                    0      0      red（不应失效缓存）        ✔
+说明：版本Δ出现 2 的用例是因为 setElements 既触发“配置签名变化”自增，
+      又对该表面调用了 markElementDirty（新增的表面脏标记自增）；两者都指向同一事实
+      （场景内容已变），版本号单调递增，无副作用。
+
+======================================================================
+二、运行期状态依赖的表面（配置不变但像素会变）
+======================================================================
+- toggle track（plain-rect + isToggleTrack，颜色随 group fraction 插值）：
+  预热 version=2 → ensureToggleState + setToggleTarget 触发动画 → 动画期间
+  version 2→3（自增），misses=1 → 场景缓存被正确失效（配置未变也失效）。
+- 玻璃元素自身变化（仅改玻璃 rect）：version 不变（2→2），misses=0
+  → 保留“指示器/按压移动不清场景缓存”的既有决策。
+
+======================================================================
+三、R-26 回归与静止命中
+======================================================================
+- 静止帧：2 玻璃 lookups=4 misses=0；3 玻璃 lookups=6 misses=0（缓存命中能力不变）
+- 滚动帧：2 玻璃 lookups=0 misses=2；3 玻璃 lookups=0 misses=3
+  （滚动帧仍完全不查 scene 缓存，R-26 修复保持）
+- 交换遍历顺序：与正序结果完全一致
+
+======================================================================
+四、应用回归（干净标签页）
+======================================================================
+- /home：Stage ready，rendererCreated=1，registrySetElementsCalls=0，sceneContentVersion=0，
+  useBlurCache=true
+- 点击底栏“选座”→ #/book：page=book，tabFraction={fraction:1,target:1}，Stage 仍 ready，version=0
+- 空闲 1s 窗口 rAF 增量 0、active 0
+- 应用卸载：unmountError=null；GL 平衡 texture 65/65、framebuffer 39/39、program 39/39、buffer 2/2；
+  canvases 归零；监听 add/remove 7/7 成对
+- 控制台仅有后端未启动导致的 /api 500，无 JS 异常
+备注：首次回归曾在旧标签页出现 Stage failed，根因是**上一轮遗留的浏览器注入脚本缺少
+`listeners` 对象**（window.__qa.listeners.added 抛错并引发 Vue 挂载级联错误），
+在干净标签页复测全部正常；与本次代码改动无关。
+
+======================================================================
+五、构建
+======================================================================
+npm run build：成功；136 modules transformed
+  dist/assets/index-*.js 483.23 kB（gzip 148.04 kB）、index-*.css 30.11 kB（gzip 6.46 kB）
+  唯一警告：vendor/renderer/index.ts "use client" directive ignored（既有）

@@ -47,6 +47,13 @@ declare module './index' {
 
 export const dirtyTrackingMethods = {
   markElementDirty(this: LiquidGlassRenderer, id: string) {
+    // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene SURFACE element
+    // that is marked dirty has changed visually even though its config did
+    // not (press tint, animated fill, re-rasterized text) → the scene CONTENT
+    // changed and scene blur cache entries must not be reused. Glass elements
+    // are excluded on purpose: a moving indicator must not invalidate the
+    // scene cache.
+    if (this.surfaceIds.has(id)) this.sceneContentVersion++
     this.dirtyElementIds.add(id)
     // Invalidate this element's cached elFbo so the render loop re-rasterizes
     // it instead of compositing a stale texture. We only flip the valid flag,

@@ -317,6 +317,12 @@ export const animationMethods = {
         // markGroupDirty resolves groupId → element ids so only the affected
         // group's elements are marked — unrelated independent caches stay valid.
         if (groupDirty) this.markGroupDirty(groupId)
+        // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene surface bound
+        // to this group (toggle track / slider fill / tab content) re-renders
+        // with the group's animated value, so the scene CONTENT changed even
+        // though no element config changed. Bump the scene content version so
+        // scene blur cache entries are not reused for a stale frame.
+        if (groupDirty && this.surfaceGroupIds.has(groupId)) this.sceneContentVersion++
       }
 
       // --- Scroll inertia (no spring rebound) ---

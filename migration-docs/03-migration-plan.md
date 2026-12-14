@@ -28,6 +28,8 @@
 > 下一阶段为 **S2**：把页面背景、卡片、面板等主要视觉表面逐步放入 Scene。S2 开始前需先定位 `05` R-31（`setBackgroundColor` 路径下非玻璃表面首帧后不再重绘）与 R-21（scene 缓存 key 无内容版本）。本页其余原始规划保留；S2/S3 本轮未开始。
 >
 > **第十四轮更新（2026-12-14）**：S2 前置渲染正确性修复完成（**S1-E**）：R-21（场景内容变化与缓存失效一致性）与 R-31（solid 背景路径 plain-rect 只画首帧）均已定位根因并修复，R-26 回归通过 → **S2 前置门禁通过**。实现记录见 `15-s2-preflight-render-correctness.md` 与 `qa/s1-e-preflight-render-correctness.txt`；vendor 新增两个最小补丁（`VENDOR-PATCH-S1E-R31.diff` / `VENDOR-PATCH-S1E-R21.diff`，登记于 `vendor/VENDOR.md` §3.5/§3.6）。**S2 页面视觉迁移本轮未开始**，下一轮授权后进行。
+>
+> **第十五轮更新（2026-12-14）**：按审查意见补齐场景签名覆盖范围（**S1-F**）：非玻璃表面签名改为整份配置的规范化序列化，并新增“表面脏标记”“驱动表面的 toggle 组动画”两条运行期通道；19 个字段用例逐项验证，R-26 与静止命中回归通过。实现记录见 `16-scene-signature-coverage.md`，补丁 `vendor/VENDOR-PATCH-S1F.diff`，登记于 `vendor/VENDOR.md` §3.7。**S2 前置门禁维持通过；S2 本身仍未开始**，下一轮授权后即可开始页面背景/卡片/面板迁移。
 
 ---
 

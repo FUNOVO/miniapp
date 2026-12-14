@@ -1,0 +1,161 @@
+diff --git a/src/liquid-glass/vendor/renderer/index.ts b/src/liquid-glass/vendor/renderer/index.ts
+index 2033478..7c7ba42 100644
+--- a/src/liquid-glass/vendor/renderer/index.ts
++++ b/src/liquid-glass/vendor/renderer/index.ts
+@@ -514,6 +514,16 @@ export class LiquidGlassRenderer {
+    *  'glass-shape') do NOT bump it — a moving indicator must not invalidate
+    *  the scene blur cache. */
+   sceneContentVersion = 0
++  /** [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Ids of the non-glass
++   *  scene SURFACE elements (plain-rect / progressive-blur / text). A surface
++   *  that is marked dirty changed visually even though its config did not
++   *  (press tint, animated fill) → the scene content changed. */
++  surfaceIds = new Set<string>()
++  /** [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Toggle groups that drive
++   *  a scene surface (toggle track / slider fill / tab content). While such a
++   *  group animates, the surface re-renders with the group's value, so the
++   *  scene content changes every frame. */
++  surfaceGroupIds = new Set<string>()
+   /** Pool of freed cache FBOs ({fb, tex, w, h}). On cache miss we acquire
+    *  from here (reusing a size-matched tex+fb, avoiding gl.createTexture /
+    *  gl.createFramebuffer + texImage2D allocation cost); on LRU eviction we
+diff --git a/src/liquid-glass/vendor/renderer/methods-animation.ts b/src/liquid-glass/vendor/renderer/methods-animation.ts
+index b647836..5bb5cd0 100644
+--- a/src/liquid-glass/vendor/renderer/methods-animation.ts
++++ b/src/liquid-glass/vendor/renderer/methods-animation.ts
+@@ -317,6 +317,12 @@ export const animationMethods = {
+         // markGroupDirty resolves groupId → element ids so only the affected
+         // group's elements are marked — unrelated independent caches stay valid.
+         if (groupDirty) this.markGroupDirty(groupId)
++        // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene surface bound
++        // to this group (toggle track / slider fill / tab content) re-renders
++        // with the group's animated value, so the scene CONTENT changed even
++        // though no element config changed. Bump the scene content version so
++        // scene blur cache entries are not reused for a stale frame.
++        if (groupDirty && this.surfaceGroupIds.has(groupId)) this.sceneContentVersion++
+       }
+
+       // --- Scroll inertia (no spring rebound) ---
+diff --git a/src/liquid-glass/vendor/renderer/methods-dirty.ts b/src/liquid-glass/vendor/renderer/methods-dirty.ts
+index 2634dcf..3df2e6e 100644
+--- a/src/liquid-glass/vendor/renderer/methods-dirty.ts
++++ b/src/liquid-glass/vendor/renderer/methods-dirty.ts
+@@ -47,6 +47,13 @@ declare module './index' {
+
+ export const dirtyTrackingMethods = {
+   markElementDirty(this: LiquidGlassRenderer, id: string) {
++    // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene SURFACE element
++    // that is marked dirty has changed visually even though its config did
++    // not (press tint, animated fill, re-rasterized text) → the scene CONTENT
++    // changed and scene blur cache entries must not be reused. Glass elements
++    // are excluded on purpose: a moving indicator must not invalidate the
++    // scene cache.
++    if (this.surfaceIds.has(id)) this.sceneContentVersion++
+     this.dirtyElementIds.add(id)
+     // Invalidate this element's cached elFbo so the render loop re-rasterizes
+     // it instead of compositing a stale texture. We only flip the valid flag,
+diff --git a/src/liquid-glass/vendor/renderer/methods-elements.ts b/src/liquid-glass/vendor/renderer/methods-elements.ts
+index ca46011..cebac8f 100644
+--- a/src/liquid-glass/vendor/renderer/methods-elements.ts
++++ b/src/liquid-glass/vendor/renderer/methods-elements.ts
+@@ -62,28 +62,58 @@ function elementCacheSignature(el: GlassElementConfig): string {
+ }
+
+ /**
+- * [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Signature of a NON-GLASS
+- * scene surface element (plain-rect / progressive-blur / text). These elements
+- * are drawn INTO the scene FBO, so changing them changes the backdrop that
+- * scene-sampling glass elements blur. Glass elements ('button' /
+- * 'glass-shape') return '' — they must NOT invalidate the scene blur cache
+- * (a moving indicator must not clear the cache).
++ * [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Element fields that never
++ * influence the drawn pixels of a scene surface: `hitRect` is only the touch
++ * hit target, `id` is already part of the scene cache key.
+  */
+-function sceneSurfaceSignature(el: GlassElementConfig): string {
+-  const rect = el.rect
+-  const r = `${rect.x},${rect.y},${rect.w},${rect.h}`
+-  if (el.kind === 'plain-rect') {
+-    return `plain-rect|${r}|${(el.plainRect?.color ?? []).join(',')}`
+-  }
+-  if (el.kind === 'progressive-blur') {
+-    const pb = el.progressiveBlur
+-    return `progressive-blur|${r}|${pb?.blurRadius ?? 0}|${(pb?.tintColor ?? []).join(',')}|${pb?.tintIntensity ?? 0}`
++const NON_VISUAL_SURFACE_FIELDS = new Set(['hitRect', 'id'])
++
++/**
++ * [LOCAL PATCH R21] Deterministic, key-order independent serialization of a
++ * config value (mirrors JSON semantics: undefined / function / symbol are
++ * dropped, non-finite numbers are stringified).
++ */
++function canonicalValue(value: unknown): string {
++  if (value === null) return 'null'
++  const type = typeof value
++  if (type === 'string' || type === 'boolean') return JSON.stringify(value)
++  if (type === 'number') {
++    return Number.isFinite(value as number) ? JSON.stringify(value) : `"${String(value)}"`
+   }
+-  if (el.kind === 'text') {
+-    const t = el.text
+-    return `text|${r}|${t?.content ?? ''}|${(t?.color ?? []).join(',')}|${t?.fontSizePx ?? 0}|${t?.fontWeight ?? 0}|${t?.align ?? ''}|${t?.wrap ? 1 : 0}|${t?.paddingPx ?? 0}|${t?.valign ?? ''}|${t?.halo ?? ''}`
++  if (type === 'undefined' || type === 'function' || type === 'symbol') return 'undefined'
++  if (Array.isArray(value)) return `[${value.map(canonicalValue).join(',')}]`
++  if (type === 'object') {
++    const obj = value as Record<string, unknown>
++    const keys = Object.keys(obj)
++      .filter((key) => !NON_VISUAL_SURFACE_FIELDS.has(key))
++      .sort()
++    const parts: string[] = []
++    for (const key of keys) {
++      parts.push(`${JSON.stringify(key)}:${canonicalValue(obj[key])}`)
++    }
++    return `{${parts.join(',')}}`
+   }
+-  return ''
++  return 'null'
++}
++
++/**
++ * [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Signature of a NON-GLASS
++ * scene surface element ('plain-rect' / 'progressive-blur' / 'text'). These
++ * elements are drawn INTO the scene FBO, so ANY change that can alter their
++ * pixels must invalidate the scene blur cache. The signature therefore covers
++ * the WHOLE element configuration (canonicalized), which automatically
++ * includes rect, clipRect, cornerRadius, useContinuousSdf,
++ * enterProgress / enterSafeProgress / enterStretchFactor, scroll,
++ * plainRect.color, progressiveBlur.* and every text field (content / color /
++ * font / align / wrap / maxLines / valign / padding / halo / icon).
++ *
++ * Glass elements ('button' / 'glass-shape') return '' — they must NOT
++ * invalidate the scene blur cache (a moving indicator must not clear it).
++ */
++function sceneSurfaceSignature(el: GlassElementConfig): string {
++  const kind = el.kind
++  if (kind === 'button' || kind === 'glass-shape') return ''
++  return canonicalValue(el)
+ }
+
+ declare module './index' {
+@@ -132,6 +162,22 @@ export const elementMethods = {
+       }
+     }
+     if (sceneContentChanged) this.sceneContentVersion++
++    // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Track which elements are
++    // scene SURFACES and which toggle groups drive them. Surfaces whose pixels
++    // depend on runtime state (toggle track colour, slider fill width, tab
++    // content scale) change WITHOUT a config change, so those groups must
++    // bump the scene content version while they animate.
++    const surfaceIds = new Set<string>()
++    const surfaceGroupIds = new Set<string>()
++    for (const n of configs) {
++      if (n.kind === 'button' || n.kind === 'glass-shape') continue
++      surfaceIds.add(n.id)
++      if (n.isToggleTrack?.groupId) surfaceGroupIds.add(n.isToggleTrack.groupId)
++      if (n.isSliderFill?.groupId) surfaceGroupIds.add(n.isSliderFill.groupId)
++      if (n.isBottomTabContent?.groupId) surfaceGroupIds.add(n.isBottomTabContent.groupId)
++    }
++    this.surfaceIds = surfaceIds
++    this.surfaceGroupIds = surfaceGroupIds
+     // Mark new buttons as needing rasterization.
+     for (const id of nextIds) if (!prevIds.has(id)) this.fgDirtyIds.add(id)
+     // Mark buttons whose label/rect/color/icon changed as needing rasterization.

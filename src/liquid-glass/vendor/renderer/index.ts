@@ -514,6 +514,16 @@ export class LiquidGlassRenderer {
    *  'glass-shape') do NOT bump it — a moving indicator must not invalidate
    *  the scene blur cache. */
   sceneContentVersion = 0
+  /** [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Ids of the non-glass
+   *  scene SURFACE elements (plain-rect / progressive-blur / text). A surface
+   *  that is marked dirty changed visually even though its config did not
+   *  (press tint, animated fill) → the scene content changed. */
+  surfaceIds = new Set<string>()
+  /** [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Toggle groups that drive
+   *  a scene surface (toggle track / slider fill / tab content). While such a
+   *  group animates, the surface re-renders with the group's value, so the
+   *  scene content changes every frame. */
+  surfaceGroupIds = new Set<string>()
   /** Pool of freed cache FBOs ({fb, tex, w, h}). On cache miss we acquire
    *  from here (reusing a size-matched tex+fb, avoiding gl.createTexture /
    *  gl.createFramebuffer + texImage2D allocation cost); on LRU eviction we
