@@ -15,6 +15,11 @@
 > - 新增 Vue Adapter 硬性约束：**场景内容变化时必须显式处理 `backdropBlurCache` 失效**（见 §3.1 第 9 条），这是 P0 实测发现的上游行为。
 > - P1（底部导航玻璃化）的前置检查与元素配置见 `08-p1-tabbar-implementation-plan.md`；P1–P4 的原有规划保持不变。
 
+> **第五/八轮更新（2026-12-14）**：
+> - P1-1（静态玻璃底栏）、P1-2（路由联动）已完成并验收（提交 `5f6618c`、`c96ab82`、`51367b1`、`5e02e4f`；记录见 `qa/p1-1-*`、`qa/p1-2-*`）。
+> - **P1-3（全局 Glass Stage 架构审计）**见 `10-p1-3-global-glass-stage-architecture.md`：明确 `GlassRendererHost`、中央元素注册表、460px 舞台 DOM 位置、原生滚动坐标、Scene FBO S1–S4 路线、底栏迁移与显存预算。**该文档只做审计，尚未实现。**
+> - §6.1 中"全屏 `inset:0` 的 `<LiquidGlassSurface>`"是第一轮设想，已按已确认决策 1（最大 460px 居中舞台）修正；以 `10` §6 为准（原文保留作历史）。
+
 ---
 
 ## 0. 一句话方案
@@ -272,6 +277,8 @@ loadWallpaperFromSource(source: TexImageSource, w?, h?): void // 新增：同步
 
 ### 6.1 单例作用域
 
+> **第八轮修订提示**：下面"全屏 `<LiquidGlassSurface>`（`inset:0`）"的示意保留作第一轮记录；实际统一舞台设计以 `10-p1-3-global-glass-stage-architecture.md` §4/§6 为准——**最大 460px 居中、不跨桌面全视口（已确认决策 1）**，且有 `alpha:false` 不透明与"DOM 文字/固定层遮挡"待决策（`10` §6.4）。单例仍成立，但由 `GlassRendererHost` + 中央元素注册表实现，组件只注册/注销自己的元素，不直接持有 Renderer。
+
 ```js
 // adapter/render-context.js
 export const GLASS_KEY = Symbol('liquid-glass')
@@ -325,6 +332,8 @@ export function useGlass() { return inject(GLASS_KEY, null) }
 **P0 失败判据**：shader 链接失败（sampler 超限）、`GL_INVALID_OPERATION`、WebGL1 不可用 → 立即触发 `05` R-02/R-05 的降级决策。
 
 ### P1 · 底部导航玻璃化（1–2 天，收益最直观）
+
+> **状态（第八轮）**：P1-1（静态玻璃底栏）与 P1-2（路由联动）**已完成并验收**（`qa/p1-1-*`、`qa/p1-2-*`）；P1-3（全局 Glass Stage）仅完成架构审计与迁移方案（`10-p1-3-global-glass-stage-architecture.md`），未实现。下方原始规划保留；其中"新建 LiquidGlassTabBar.vue"已由实际实现（`TabBar.vue` + `GlassTabBarCanvas.vue` + `use-glass-tabbar.js`）替代。
 
 - 新建 `LiquidGlassTabBar.vue`：canvas 层 + 透明化后的 `.tabbar`
 - 元素构成（照抄上游 `build-bottom-tabs.ts` 的参数，`01` §10 与 catalog 审计）：

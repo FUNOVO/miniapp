@@ -34,8 +34,17 @@
 | **R-21** | **场景模糊缓存不随场景内容变化失效**（P0 实测） | **S2** | 玻璃显示旧的模糊背景，直到手动清缓存 |
 | **R-22** | **真机触摸未验证**（P0 仅为合成 PointerEvent） | S3 | 真实触摸/滚动竞争可能吞手势或误触 |
 | **R-23** | **iOS Safari 全链路未验证**（WebGL1 + highp + 15 sampler + `dvh`/安全区） | **S2** | 仅在最坏情况下才暴露的链接/布局问题 |
+| **R-24** | **单 canvas 底部舞台 + DOM 文字 + 原生滚动的遮挡矛盾**（第八轮审计） | **S2** | 固定玻璃被滚动 DOM 文字/卡片盖住，或无法保留 DOM 文字层 |
+| **R-25** | **单例下 toggle 组残留/继承**（`toggleStates` 无清理 API；`hideTab` 重进首帧会动画） | S2 | P1-2 "首帧直接落位"回归失效 |
+| **R-26** | **多元素场景模糊缓存滚动误判定**（`isScrolling` 按元素更新） | S2 | 第二块及以后场景玻璃显示旧模糊背景 |
+| **R-27** | **全局 resize / 地址栏伸缩导致整批 FBO 重建** | S2 | 滚动/聚焦输入框时掉帧、闪烁 |
+| **R-28** | **全舞台显存/初始化成本**（460×800@DPR2 常驻 FBO ≈65.6 MiB 量级） | S3 | iOS 内存压力/上下文丢失 |
+| **R-29** | **单例失败半径扩大**（context lost / init 失败影响全应用玻璃，无自动恢复） | S2 | 所有玻璃同时回退 DOM |
+| **R-30** | **全局开关语义冲突**（`setBackgroundColor` 使 independent 失效；`useBlurCache` 不能按路径关闭；`blurCacheMissesPerFrame=1`） | S3 | 多玻璃同屏缺模糊/策略受限 |
 
 > **第四轮更新（2026-12-14）**：新增 R-21（P0 实测发现）、R-22、R-23；R-19 仍为"未验证"，不因 P0 通过而视为已解决。
+>
+> **第八轮更新（2026-12-14）**：新增 R-24–R-30（P1-3 全局舞台审计，`10-p1-3-global-glass-stage-architecture.md`）；R-21/R-22/R-23 仍开放。
 
 ---
 
@@ -401,6 +410,90 @@
 
 ---
 
+### R-24 · 单 canvas 底部舞台 + DOM 文字 + 原生滚动的遮挡矛盾（S2，第八轮审计）
+
+**证据**（`10` §6.4）：
+- Renderer 强制 `alpha:false`（`vendor/renderer/index.ts:970-972`）→ canvas 不透明；
+- 单页既有原生 window 滚动（已确认决策 2），又有 canvas 之上的 DOM 文字（已确认决策 3）；
+- 若统一舞台 canvas 置 z0（视觉底层），`.page-layer`（z1）中随滚动穿过视口底部的 DOM 文字/卡片会画在固定玻璃之上；若 canvas 置顶则整页被不透明 canvas 覆盖；若裁剪页面层则需改为内部滚动，冲突决策 2。
+
+**影响**：底栏/固定玻璃无法在不改变决策 2/3 的前提下安全迁入单 canvas 舞台；强行迁移会出现文字压玻璃、玻璃被卡片盖住或页面被盖。
+
+**对策**：先做决策（`10` §13 Q1）：F4-A 页面层裁剪（需改滚动模型）、F4-B 文字提前入 Scene、F4-C 过渡期保留 P1-2 小 canvas（舞台先服务页面玻璃）、F4-D clip-path（不推荐）。未决策前不迁移底栏。
+
+**验证**：最小原型在 `/book` 滚动到底部截图检查，必要时用真机复测。
+
+---
+
+### R-25 · 单例下 toggle 组残留/继承（S2）
+
+**证据**：`toggleStates` 为实例级 `Map<groupId, state>`（`index.ts:98`），全 vendor 无 `toggleStates.delete/clear`；`setElements` 移除元素只清 `buttonStates/fgTextures/fgDirtyIds/elFboCache`（`methods-elements.ts:156-166`）；`ensureToggleState` 已存在时不重置 `fraction/targetFraction`（`methods-toggle.ts:96-100`）。P1-2 的"hideTab 返回首帧落位"依赖卸载销毁 renderer（`[已验证-P1]`）。
+
+**影响**：单例后从 hideTab 返回 `#/mine` 时，`setTabSelected(2)` 会从上次 fraction 动画过去，破坏 P1-2 验收项；长期使用唯一 groupId 时 JS 状态增长。
+
+**对策**：稳定 groupId；评估最小 vendor API（`resetToggleGroup/removeToggleGroup`）并登记 `VENDOR.md`；或明确接受行为变更并修改验收。不得直接操作内部 `renderer.toggleStates` 作为长期方案。
+
+**验证**：单例场景下 `#/book → #/checkin → #/mine`，读取首帧 `fraction/target/animRafId`。
+
+---
+
+### R-26 · 多元素场景模糊缓存滚动误判定（S2）
+
+**证据**：`resolveBackdropTex` 在每次元素调用中执行 `isScrolling = scrollY !== _lastBlurCacheScrollY` 并立即更新 `_lastBlurCacheScrollY = scrollY`（`methods-render-glass-backdrop.ts:419-420`）；场景缓存 key 不含内容版本（`:430` 附近）。同帧第一个场景玻璃判定"滚动中"跳过缓存后，第二个场景玻璃看到相等→可能命中滚动前的旧缓存。`[源码推导]`，待复现。
+
+**影响**：多块场景采样玻璃 + 原生滚动时，可能只有第一块实时更新，其余显示旧模糊背景。
+
+**对策**：写最小复现（2 块 `independentBackdrop:false` + `blurRadius≥0.5` 玻璃，滚动 1px 读像素/命中）；确认后评估"每帧统一计算滚动标志"的小 patch，或滚动期禁用缓存并实测代价（注意 `useBlurCache` 是全局开关，见 R-30）。
+
+**验证**：见 `10` §13 Q3。
+
+---
+
+### R-27 · 全局 resize / 地址栏伸缩导致整批 FBO 重建（S2）
+
+**证据**：`resize()` 在 canvas 尺寸变化时调用 `resizeFBOs`，删除并重建全部持久 FBO（dpr1 17 / dpr2 19 个），清 `elFboCache`、`markAllDirty`、必要时清 blur cache（`methods-wallpaper.ts:319-358`；`methods-fbo.ts:96-246`）。舞台高度若取 `100dvh`，移动端地址栏伸缩/键盘会触发。
+
+**影响**：滚动或聚焦输入框时重复重建 FBO → 掉帧/闪烁；反复分配释放带来 GC/显存抖动。
+
+**对策**：高度策略（固定高度/阈值防抖）需真机验证；避免在滚动中因地址栏变化反复 resize；`[待真机验证]`。
+
+---
+
+### R-28 · 全舞台显存/初始化成本（S3）
+
+**证据**：`10` §10 估算（源码推导）：全分辨率 FBO 11 张 + 降采样池/legacy，总等价 ≈11.7 张；460×800 时 DPR1 约 16.5 MiB、DPR1.5 约 36.9 MiB、DPR2 约 65.6 MiB（仅常驻 FBO）；另加 wallpaper、blur cache、continuousSdfPool（如 388×64 容器 @quality .5 约 1 MiB/种）、fg 纹理等。`[已验证-P1]` 小画布 460×81.5 实测创建 19 个 framebuffer，与模型一致。**未在 iOS 真机测量。**
+
+**影响**：低内存 iOS 设备可能内存回收/上下文丢失；初始化 19 Program + FBO 分配耗时可观（未做冷启动基准）。
+
+**对策**：dpr 上限 2（已用）、减少 SDF 尺寸种类、懒创建/释放；真机做内存与冷启动基准；未测前不宣称安全。
+
+---
+
+### R-29 · 单例失败半径扩大（S2）
+
+**证据**：Renderer 无 context lost 处理（全 vendor grep 无 `webglcontextlost`）；P1-1 的失败回退是组件级（`use-glass-tabbar.js` `fail()`）。单例后 init 失败/context lost 会让所有玻璃同时不可用。
+
+**影响**：一次失败影响全应用玻璃组件；若不处理会留下"半死"renderer 继续被调用。
+
+**对策**：Host 统一监听 context lost（`preventDefault` + 进入 `failed`）、广播给所有 adapter 回退 DOM、拒绝后续 renderer 调用；显式 `reinit()`；不做自动恢复（沿用 P1-1 约定）。
+
+---
+
+### R-30 · 全局开关语义冲突（S3）
+
+**证据**：
+- `setBackgroundColor(color)` 非空 → `independent` 恒 false（`methods-render-glass-transform.ts:294-295`）→ S1 若用 backgroundColor 作底图会改变所有独立玻璃的采样路径；
+- `useBlurCache` 是全局开关（`index.ts:286`），无法只关 scene 路径而保留 independent 缓存；
+- `blurCacheMissesPerFrame = 1`（`index.ts:529`）全局共享，多玻璃同帧 miss 时后到者退化为不模糊（`:232-235,441-444`）。
+
+**影响**：S1/S3 迁移时若组件/页面各自改全局开关会互相破坏；多玻璃同屏冷启动首帧质量下降与性能取舍困难。
+
+**对策**：所有全局字段只允许 Host 修改；S1 用 wallpaper 纹理而非 `setBackgroundColor`；缓存策略按 `10` §8.5 审查后再实施；多玻璃场景预热/分帧策略留待 S3 实测。
+
+**验证**：`10` §13 Q3、Q4、Q6。
+
+---
+
 ## 3. 待验证问题汇总（跨文档）
 
 | 编号 | 问题 | 所属文档 | 验证手段 | 阻塞阶段 |
@@ -426,6 +519,11 @@
 | V-19 | 底栏 canvas 的覆盖范围与按压溢出（指示器 78px vs 栏高 66px） | 08 | P1 浏览器截图 | P1 |
 | V-20 | 真机触摸能否复用 P0 合成事件结论（R-22） | 08 | Android/iOS 真机 | P1 |
 | V-21 | iOS Safari 的 WebGL1/sampler/安全区（R-23） | 08 | iOS 真机 | P1 |
+| V-22 | 单 canvas 底部舞台与 DOM 文字/滚动的遮挡方案（R-24）：F4-A/B/C/D 取舍 | 10 | 最小原型 + `/book` 滚动截图 | P1-4 前 |
+| V-23 | 单例下 toggle 组重置/清理是否需最小 vendor patch（R-25） | 10 | 单例模拟：`#/book → #/checkin → #/mine` 首帧 fraction | P1-4b 前 |
+| V-24 | 多元素场景模糊缓存滚动误判定是否复现（R-26） | 10 | 2 块场景玻璃 + 滚动 1px 读像素 | S3 前 |
+| V-25 | 舞台 `100dvh` 在地址栏/键盘/横竖屏下的 resize 次数与帧耗（R-27） | 10 | 真机滚动/聚焦/旋转 | S1 前 |
+| V-26 | 全舞台显存与冷启动耗时（R-28） | 10 | 真机内存基准 + `performance.now()` 打点 | S1 前 |
 
 ---
 
@@ -436,6 +534,12 @@
 | **D-1 许可** | ① 按评估结论接受 AGPL（隔离模块或整体开源）　② 仅内部使用并确认边界　③ 联系上游取得授权 | 决定 P2 之后的集成形态，不阻塞 P0（R-01） |
 | **D-2 真实折射的边界** | ① 接受"折射纹理源，不是 DOM 实时"　② 接受把页面背景改为 renderer 自绘 | 决定 P2/P3 的工作量与视觉预期（R-04） |
 | **D-3 交互归属** | ① canvas 纯视觉层（DOM 继续接交互）　② canvas 接管手势 | ① 简单稳妥；② 可做"玻璃跟手拖拽"但要重写手势（R-10） |
+
+**第八轮新增待决策**：
+
+| 决策 | 选项 | 影响 |
+|---|---|---|
+| **D-4 单 canvas 舞台与 DOM 文字的遮挡处理（R-24）** | ① 过渡期保留底栏小 canvas，舞台先做页面玻璃（F4-C）　② 文字提前入 Scene（F4-B）　③ 改页面滚动容器/裁剪（F4-A，需改已确认决策 2）　④ clip-path（F4-D，不推荐） | 决定 P1-3 落地顺序与 P1/P2 是否能保持 DOM 文字；见 `10` §6.4 / §13 Q1 |
 
 ---
 
