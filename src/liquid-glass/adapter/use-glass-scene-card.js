@@ -1,8 +1,8 @@
 import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { GLASS_STAGE_SERVICE } from '../host/glass-stage-service.js'
 
-// S2-A adapter: renders ONE real DOM card's visual surface with the global
-// WebGL stage.
+// S2-A/S2-C adapter: renders ONE real DOM card's visual surface with the
+// global WebGL stage (upstream glass-shape body sampling the internal Scene FBO).
 //
 // Design notes
 //  - Two registry owners are used because a registry entry has ONE layer:
@@ -37,6 +37,13 @@ const DEFAULT_SHADOW = {
   color: [20 / 255, 42 / 255, 35 / 255],
 }
 
+function resolveElement(value) {
+  if (!value) return null
+  if (value.nodeType === 1) return value
+  const el = value.$el
+  return el && el.nodeType === 1 ? el : null
+}
+
 export function useGlassSceneCard(elRef, options = {}) {
   const service = inject(GLASS_STAGE_SERVICE, null)
   const sceneOwnerId = options.sceneOwnerId
@@ -46,11 +53,25 @@ export function useGlassSceneCard(elRef, options = {}) {
   const backdropColor = options.backdropColor || [244 / 255, 246 / 255, 243 / 255, 1]
   const backdropPadding = options.backdropPadding ?? 8
   const cornerRadius = options.cornerRadius ?? 16
-  const surfaceColor = options.surfaceColor || [1, 1, 1, 0.86]
+  const surfaceColor = options.surfaceColor
+    ? [...options.surfaceColor]
+    : [1, 1, 1, 0.86]
+  // S2-C: optional upstream glass-shape optical parameters. Defaults keep the
+  // exact S2-A card configuration when omitted.
+  const depthEffect = options.depthEffect ?? false
+  const chromaticAberration = options.chromaticAberration ?? false
+  const saturation = options.saturation ?? 1
+  const brightness = options.brightness ?? 0
+  const contrast = options.contrast ?? 1
+  const highlightSource = options.highlight === undefined ? DEFAULT_HIGHLIGHT : options.highlight
+  const outerShadowSource = options.outerShadow === undefined ? DEFAULT_SHADOW : options.outerShadow
+  const innerShadowSource = options.innerShadow === undefined ? null : options.innerShadow
 
   const active = ref(false)
-  let registered = false
+  let sceneRegistered = false
+  let glassRegistered = false
   let observer = null
+  let connectedCheckTimer = null
 
   function buildElements(viewport, rect) {
     const x = rect.left - viewport.stageRect.left
@@ -118,17 +139,26 @@ export function useGlassSceneCard(elRef, options = {}) {
       cornerRadius,
       refractionHeight: options.refractionHeight ?? 10,
       refractionAmount: options.refractionAmount ?? -10,
-      depthEffect: false,
-      chromaticAberration: false,
+      depthEffect,
+      chromaticAberration,
       blurRadius: options.blurRadius ?? 6,
-      saturation: 1,
-      brightness: 0,
-      contrast: 1,
+      saturation,
+      brightness,
+      contrast,
       tintColor: [0, 0, 0, 0],
-      surfaceColor,
-      highlight: { ...DEFAULT_HIGHLIGHT },
-      outerShadow: { ...DEFAULT_SHADOW },
-      innerShadow: null,
+      surfaceColor: [...surfaceColor],
+      highlight: highlightSource
+        ? { ...highlightSource, color: [...highlightSource.color] }
+        : null,
+      outerShadow: outerShadowSource
+        ? { ...outerShadowSource, color: [...outerShadowSource.color] }
+        : null,
+      innerShadow: innerShadowSource
+        ? {
+            ...innerShadowSource,
+            ...(innerShadowSource.color ? { color: [...innerShadowSource.color] } : {}),
+          }
+        : null,
       label: '',
       labelColor: [0, 0, 0, 1],
       showChevron: false,
@@ -141,8 +171,18 @@ export function useGlassSceneCard(elRef, options = {}) {
     return { backdrop, glass }
   }
 
+  function registerOwner(ownerId, layer, element) {
+    const ok = service.register(ownerId, { layer, elements: [element] })
+    if (!ok) throw new Error(`register(${ownerId}) returned false`)
+  }
+
+  function updateOwner(ownerId, element) {
+    const ok = service.update(ownerId, [element])
+    if (!ok) throw new Error(`update(${ownerId}) returned false`)
+  }
+
   function measure() {
-    const el = elRef.value
+    const el = resolveElement(elRef.value)
     if (!el || !service || !service.available) return
     const viewport = service.getViewport()
     if (!viewport || !viewport.stageRect) return
@@ -150,16 +190,33 @@ export function useGlassSceneCard(elRef, options = {}) {
     if (!(rect.width > 0) || !(rect.height > 0)) return
     const { backdrop, glass } = buildElements(viewport, rect)
     try {
-      if (!registered) {
-        service.register(sceneOwnerId, { layer: sceneLayer, elements: [backdrop] })
-        service.register(glassOwnerId, { layer: glassLayer, elements: [glass] })
-        registered = true
+      if (!sceneRegistered) {
+        registerOwner(sceneOwnerId, sceneLayer, backdrop)
+        sceneRegistered = true
       } else {
-        service.update(sceneOwnerId, [backdrop])
-        service.update(glassOwnerId, [glass])
+        updateOwner(sceneOwnerId, backdrop)
+      }
+      if (!glassRegistered) {
+        registerOwner(glassOwnerId, glassLayer, glass)
+        glassRegistered = true
+      } else {
+        updateOwner(glassOwnerId, glass)
       }
       el.setAttribute('data-glass-scene', 'on')
       active.value = true
+      // Guard against a conditional card that is added and removed within the
+      // same tick (e.g. stale reactive data rendered on mount, then cleared by
+      // an onMounted loader before the post-flush ref watcher observes it):
+      // the watcher can coalesce null -> element -> null into no callback, so
+      // re-check connectivity on the next macrotask and release any owners.
+      if (connectedCheckTimer !== null) clearTimeout(connectedCheckTimer)
+      connectedCheckTimer = setTimeout(() => {
+        connectedCheckTimer = null
+        if (!el.isConnected) {
+          const current = resolveElement(elRef.value)
+          if (!current || current === el) release()
+        }
+      }, 0)
     } catch (err) {
       console.error('[glass-scene-card] scene registration failed:', err)
       release()
@@ -168,18 +225,33 @@ export function useGlassSceneCard(elRef, options = {}) {
 
   /** Remove the WebGL surface and restore the plain DOM card. */
   function release() {
-    const el = elRef.value
+    if (connectedCheckTimer !== null) {
+      clearTimeout(connectedCheckTimer)
+      connectedCheckTimer = null
+    }
+    const el = resolveElement(elRef.value)
     if (el) el.removeAttribute('data-glass-scene')
     active.value = false
-    if (!registered) return
-    registered = false
-    if (!service) return
-    try {
-      service.unregister(sceneOwnerId)
-      service.unregister(glassOwnerId)
-    } catch (err) {
-      console.error('[glass-scene-card] scene unregistration failed:', err)
+    if (service) {
+      // Clean up each owner independently: a failure while unregistering one
+      // owner must not leave the other owner behind (partial registration).
+      if (sceneRegistered) {
+        try {
+          service.unregister(sceneOwnerId)
+        } catch (err) {
+          console.error('[glass-scene-card] scene owner unregistration failed:', err)
+        }
+      }
+      if (glassRegistered) {
+        try {
+          service.unregister(glassOwnerId)
+        } catch (err) {
+          console.error('[glass-scene-card] glass owner unregistration failed:', err)
+        }
+      }
     }
+    sceneRegistered = false
+    glassRegistered = false
   }
 
   function onWindowResize() {
@@ -199,8 +271,13 @@ export function useGlassSceneCard(elRef, options = {}) {
     }
   }
 
+  function connectObserver(el) {
+    if (!observer) return
+    observer.disconnect()
+    if (el) observeTargets(observer, el)
+  }
+
   onMounted(() => {
-    measure()
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => measure())
       // Observe the card box AND its ancestor chain (border-box): a change in
@@ -208,10 +285,29 @@ export function useGlassSceneCard(elRef, options = {}) {
       // moves the card without resizing it, so observing only the card (or
       // body content-box when the page is shorter than the viewport) misses
       // the position change.
-      if (elRef.value) observeTargets(observer, elRef.value)
+      connectObserver(resolveElement(elRef.value))
     }
+    measure()
     if (typeof window !== 'undefined') window.addEventListener('resize', onWindowResize, false)
   })
+
+  // Conditional cards (e.g. `.next-card` rendered only while an upcoming
+  // reservation exists): the template ref appears/disappears after mount.
+  // Attach observers and register when it appears; release its owners when it
+  // disappears so no stale owner/element remains in the Registry.
+  watch(
+    elRef,
+    (value) => {
+      const el = resolveElement(value)
+      connectObserver(el)
+      if (!el) {
+        release()
+        return
+      }
+      measure()
+    },
+    { flush: 'post' },
+  )
 
   onBeforeUnmount(() => {
     if (observer) {

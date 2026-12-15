@@ -128,6 +128,52 @@ useGlassSceneCard(quickStatsRef, {
     return r.bottom + (window.scrollY || 0) - viewport.stageRect.top
   },
 })
+
+// S2-C: second real card — the conditional "下一场" reservation card
+// (`.next-card.card`). Its visual surface uses the upstream `glass-shape`
+// optical pipeline (real refraction / blur / saturation / depth / rim
+// highlight) sampling the internal Scene FBO; the DOM keeps all text/tag/
+// chevron/click behavior. The flat page background is registered as the
+// scene backdrop (upstream glass samples the Scene FBO).
+const nextCardRef = ref(null)
+useGlassSceneCard(nextCardRef, {
+  sceneOwnerId: 'home:next-card:scene',
+  glassOwnerId: 'home:next-card:glass',
+  cornerRadius: 16,
+  backdropColor: [244 / 255, 246 / 255, 243 / 255, 1],
+  backdropPadding: 8,
+  // High-transparency material inspired by the upstream Dialog card:
+  // transparent surface (not opaque white), genuine lens refraction, moderate
+  // blur/vibrancy/depth, plain white rim highlight and soft inner/outer shadow.
+  // NOTE: the Home page background behind this card is a flat #f4f6f3 surface;
+  // keep brightness neutral so contrast/colorControls don't clip the light
+  // backdrop to pure white (the glass should stay see-through, not milky).
+  surfaceColor: [1, 1, 1, 0.08],
+  refractionHeight: 18,
+  refractionAmount: -28,
+  blurRadius: 8,
+  saturation: 1.15,
+  brightness: 0,
+  contrast: 1,
+  depthEffect: true,
+  chromaticAberration: true,
+  highlight: {
+    mode: 2,
+    color: [1, 1, 1],
+    angle: Math.PI / 4,
+    falloff: 1,
+    alpha: 0.55,
+    widthDp: 0.6,
+  },
+  outerShadow: {
+    radius: 26,
+    alpha: 0.12,
+    offsetX: 0,
+    offsetY: 8,
+    color: [20 / 255, 42 / 255, 35 / 255],
+  },
+  innerShadow: { radius: 10, alpha: 0.08, offsetX: 0, offsetY: 1 },
+})
 </script>
 
 <template>
@@ -179,6 +225,7 @@ useGlassSceneCard(quickStatsRef, {
 
       <router-link
         v-if="nextReservation"
+        ref="nextCardRef"
         class="next-card card"
         :to="{ name: 'detail', params: { id: nextReservation.id } }"
       >
@@ -436,6 +483,15 @@ useGlassSceneCard(quickStatsRef, {
   width: 100%;
   padding: 14px 16px;
   margin-top: 14px;
+}
+
+/* S2-C: while the upstream glass-shape surface is rendered by the global
+   WebGL stage, the DOM hands over its card background + shadow; removing the
+   attribute (stage unavailable / owner released) restores the original CSS
+   card. Text, tag, chevron and router-link interaction stay in the DOM. */
+.next-card[data-glass-scene='on'] {
+  background: transparent;
+  box-shadow: none;
 }
 
 .next-tag {

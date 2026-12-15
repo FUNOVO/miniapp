@@ -1,0 +1,272 @@
+S2-C 首页第二个真实玻璃卡片迁移（.next-card） · 验证记录（第十八轮）
+环境：IDE 内置 Chromium（ANGLE / NVIDIA GeForce RTX 3050 Laptop GPU, D3D11），WebGL 1.0，DPR=1，
+      实际视口 403×900（本轮 IDE 内置窗口；截图与实测均为该视口），页面 http://127.0.0.1:5173/；
+      后端未启动（/api/reader/* 500）；页面无登录令牌。
+基线：HEAD c3d570e（S2-B + 路由往返修复）；迁移前基线截图使用 `git archive HEAD` 临时目录(5174)在同视口采集；
+      临时目录与临时 server 已停止/清理。工作区开始本轮时干净，无用户未提交修改。
+测试数据说明：本地后端未启动且无登录令牌，HomeView 的 loadMine() 会把 store.reservations 清空；
+      为验证真实业务卡片 `.next-card`（v-if=nextReservation），测试时通过 `import('/src/stores/booking.js')`
+      动态写入一条 upcoming 预约（id=qa-next-1/A01/一层自习区/2026-12-16 10:00-12:00）。
+      这是测试期状态注入（不写入仓库）；真实环境由接口/登录数据提供。
+
+======================================================================
+一、迁移目标选择
+======================================================================
+1) 优先考察「选择区域」区域：
+   - 外层只是普通 <section>（HomeView.vue:193-222），没有独立背景/边框/阴影/圆角的视觉容器；
+   - 内部 `.area-row.card` 是 v-for 动态列表（store.areas 来自后端），任务明确禁止迁移动态列表；
+   - 列表为空时出现 `.area-empty`（错误/空态占位），任务明确禁止迁移错误/占位区域。
+   结论：该区域当前没有适合迁移的稳定视觉卡片。
+2) 选择首页 `.next-card.card`（“下一场”预约卡片，HomeView.vue:180-191）：
+   - 真实业务卡片（router-link 跳转 /reservation/:id），单张卡片而非列表，条件展示（v-if=nextReservation）；
+   - 原有稳定视觉表面：`.card`（background:var(--surface)=#fff；border-radius:16px；
+     box-shadow:0 10px 30px rgba(20,42,35,.07)）+ `.next-card`（display:flex;align-items:center;
+     gap:10px;width:100%;padding:14px 16px;margin-top:14px;border-radius:16px）；
+   - DOM 结构：<a class="next-card card" href="#/reservation/...">
+       <span class="next-tag">下一场</span>
+       <div class="next-main"><strong>A01 · 一层自习区</strong><p>12 月 16 日 周三 · 10:00 — 12:00</p></div>
+       <AppIcon name="chevron" /></a>
+   - 选择理由：首页除 S2-A `.quick-stats` 外唯一真实、独立、有明确背景/圆角/阴影的单卡业务表面；
+     无动态列表/无错误占位；尺寸稳定（356×69，随容器响应式）；适合使用上游 glass-shape。
+   - 原 DOM 层级：.hero(z1) < Stage(z1, pointer-events:none) < .home-body(z2，卡片与所有文字/按钮在其内)；
+     因此卡片 DOM 文字/标签/chevron/点击天然位于透明画布之上。
+   - 迁移后：`.next-card[data-glass-scene='on'] { background: transparent; box-shadow: none; }`；
+     玻璃表面由全局 Stage 绘制，DOM 保持文字/标签/chevron/router-link。
+   - 背景限制：该卡片位于 Hero 下方，后方真实页面背景是纯色 var(--bg)=#f4f6f3（无图案/无渐变）；
+     未虚构背景图/演示纹理。此限制对折射观感的影响见 §四。
+
+======================================================================
+二、上游 glass-shape 使用方式
+======================================================================
+上游源码（只读参考 .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/）：
+- catalog/helpers-elements.ts makeGlassShape(id, rect, opts, scroll=true) 返回 GlassElementConfig：
+  kind:'glass-shape'；
+  默认：cornerRadius=h/2，refractionHeight=12*DP，refractionAmount=-24*DP，depthEffect=false，
+  chromaticAberration=false，blurRadius=2*DP，saturation=1.5，brightness=0，contrast=1，
+  tintColor=[0,0,0,0]，surfaceColor=[0,0,0,0]，highlight={...DEFAULT_HIGHLIGHT}（mode0, white, alpha.5, widthDp.5），
+  outerShadow={radius:24,alpha:.1,offsetX:0,offsetY:4,color:[0,0,0]}，innerShadow=null，
+  independentBackdrop:true（默认独立壁纸路径 → 本项目必须显式覆盖为 false 采样 Scene FBO）。
+- catalog/build-dialog.ts Dialog 卡片用法：
+  cornerRadius=48, refractionHeight=24, refractionAmount=-48, blurRadius=palette.dialogBlurRadius(light 16),
+  saturation=1.5, brightness=palette.dialogBrightness(light 0.2), surfaceColor=#fafafa@0.6,
+  highlight={...DEFAULT_HIGHLIGHT, mode:2, color:[1,1,1], alpha:0.38, widthDp:0.5},
+  depthEffect:true, useSeparableBlur:true, independentBackdrop:false。
+  （本地 vendor 中 useSeparableBlur 已退化为 no-op，由 shouldUseSeparableBlur 按 blurRadius 决定；
+    Dialog 还配合 scrim/backdropFbo；本项目按任务硬约束只使用内部 Scene FBO。）
+本地 vendor 实际字段（renderer/types.ts 确认存在，未新增任何字段）：
+  cornerRadius / refractionHeight / refractionAmount / depthEffect / chromaticAberration / blurRadius /
+  saturation / brightness / contrast / tintColor / surfaceColor /
+  highlight{mode:'0|1|2', color, angle, falloff, alpha, widthDp} /
+  outerShadow{radius,alpha,offsetX,offsetY,color} /
+  innerShadow{radius,alpha,offsetX,offsetY,color?} / independentBackdrop / scroll。
+
+本项目 S2-C 实际参数（HomeView.vue nextCard useGlassSceneCard 配置）：
+  owner: home:next-card:scene  layer=scene     → 元素 home:next-card:scene:backdrop (plain-rect)
+         rect=卡片 rect 外扩 8px，cornerRadius=24，颜色 #f4f6f3（页面 --bg），scroll=true
+  owner: home:next-card:glass  layer=page-glass→ 元素 home:next-card:glass:glass (glass-shape)
+         rect=卡片 CSS 矩形，cornerRadius=16，scroll=true，independentBackdrop=false
+         surfaceColor=[1,1,1,0.08]（高透明，非不透明白）
+         refractionHeight=18，refractionAmount=-28
+         blurRadius=8，saturation=1.15，brightness=0，contrast=1
+         depthEffect=true，chromaticAberration=true
+         highlight={mode:2,color:[1,1,1],angle:PI/4,falloff:1,alpha:0.55,widthDp:0.6}
+         outerShadow={radius:26,alpha:0.12,offsetX:0,offsetY:8,color:[20/255,42/255,35/255]}
+         innerShadow={radius:10,alpha:0.08,offsetX:0,offsetY:1}
+  参数调优记录：初版使用 surfaceColor α0.18 + brightness 0.04 + contrast 1.04 + saturation 1.5 时，
+    对 #f4f6f3 浅色底 colorControls/白色叠加后把玻璃内部裁切成纯白 255（退化成不透明白块）；
+    调为中性亮度/对比 + surface α0.08 + saturation 1.15 后，玻璃内部恢复为 (245,247,244)，
+    与页面底色 (244,246,243) 接近且可见白色边缘高光，符合“高透明度、不明显发白”。
+
+Scene 元素顺序（Registry 合并后完整表，实测 elementIds）：
+  ['home:hero:scene:linear',
+   'home:hero:scene:radial',
+   'home:quick-stats:scene:backdrop',
+   'home:next-card:scene:backdrop',
+   'home:quick-stats:glass:glass',
+   'home:next-card:glass:glass']
+Registry owners 顺序（layerOrder→seq）：
+  home:hero:scene(scene) → home:quick-stats:scene(scene) → home:next-card:scene(scene) →
+  home:quick-stats:glass(page-glass) → home:next-card:glass(page-glass)
+未覆盖/清除 S2-A、S2-B 元素；未直接调用 renderer.setElements()。
+
+======================================================================
+三、适配器修改（use-glass-scene-card.js）
+======================================================================
+1) 扩展可选 glass-shape 光学参数：refractionHeight/refractionAmount/blurRadius/surfaceColor 既已有；
+   新增 depthEffect/chromaticAberration/saturation/brightness/contrast/highlight/outerShadow/innerShadow 可选配置；
+   缺省值完全保持 S2-A 原配置（depthEffect:false, chromatic:false, saturation:1, brightness:0, contrast:1,
+   highlight=DEFAULT_HIGHLIGHT, outerShadow=DEFAULT_SHADOW, innerShadow:null, surfaceColor=[1,1,1,0.86]）。
+2) 支持组件模板 ref：resolveElement() 若 ref 不是 DOM Element（如 <router-link> 组件实例）取 `$el`；
+   普通 DOM ref 不变。
+3) 条件卡片生命周期：watch(elRef, {flush:'post'}) 在元素出现时重新连接 ResizeObserver + measure()；
+   元素消失（v-if=false）时 release() 注销两个 owner。另加次日 macrotask 的 isConnected 检查，
+   防止“同一 tick 内出现又消失”时 post watcher 合并为 null→null 未触发造成的 owner 残留。
+4) 部分注册失败清理：分别维护 sceneRegistered / glassRegistered；register/update 返回值检查
+   （false 抛出）；依次注册 scene、glass；第二项失败时 catch→release 独立清理已注册的第一项；
+   release 对两个 owner 分别 try/catch unregister；成功后设置 data-glass-scene=on，失败/释放移除属性。
+5) S2-A 卡片行为未变：quickStatsRef（普通 div）与默认参数路径一致；S2-A 像素/结构回归见 §四。
+
+======================================================================
+四、视觉与内部 Scene FBO 验证
+======================================================================
+截图（均为 403×900 实际页面截图，位于 migration-docs/qa/）：
+  s2-c-home-before.png          迁移前完整首页（S2-B + 白色 .next-card；baseline c3d570e）
+  s2-c-home-after.png           迁移后完整首页（Hero + S2-A 玻璃 + S2-C .next-card glass-shape）
+  s2-c-next-card-local.png      迁移后 next-card 局部裁剪 (372×94)
+  s2-c-next-card-zoom.png       迁移后 next-card 局部放大 2× (712×140)
+  s2-c-home-after-scrolled.png  页面滚动后（临时 spacer，scrollY=120）
+  s2-c-route-return.png         首页↔选座路由往返并重新注入预约后的首页
+
+1) 像素对照（DOM 截图）：
+   迁移前：next-card 中心 (250,430)=(255,255,255)（白色 DOM .card）；
+           pageBg(200,480)=(237,240,237)（受卡片阴影影响）。
+   迁移后：next-card 中心 (250,430)=(245,247,244)，内部 (100,450)=(245,247,244)，
+           下边缘高光 (200,464)=(255,255,255)，pageBg(200,480)=(245,248,245)；
+           卡片内部不再是纯白，且边缘出现白色 rim highlight，与页面底色接近（高透明度）。
+   隐藏 Stage 画布（visibility:hidden）后同点采样：
+           nextCenter(250,430)=(244,246,243)，nextBottomEdge(200,464)=(244,246,243)，
+           与页面底色完全一致 → 证明卡片表面/高光完全来自 WebGL canvas（DOM background transparent/shadow none），
+           不是 DOM CSS 半透明/白卡片。
+   S2-B/S2-A 回归像素：hero(60,100)=(16,135,124)（渐变正常）；
+           quick-stats 顶重叠区(60,310)=(220,234,232)（折射 Hero 渐变）、
+           quick-stats 下部(60,360)=(253,254,253)。
+
+2) 内部 Scene FBO 真实采样（独立真实 Renderer 验证，同 S2-C 光学参数）：
+   LiquidGlassRenderer({alpha:true})，resize 400×180，元素 [plain-rect backdrop #f4f6f3, glass-shape next-card 参数]：
+     frame1: fboA 中心 [244,246,243,255]（Scene 背景），fboB 中心 [245,247,244,255]（玻璃输出），
+             blur cache keys=['scene_home:next-card:glass:glass_8_k']（前缀 scene_ = 内部 Scene FBO 路径）；
+     frame2: fboB 仍 [245,247,244,255]，keys 相同；
+     frame3: 静止帧 backdropBlurCache.get 调用次数=1（缓存命中）；
+     把 backdrop 改为青绿色 [0.2,0.6,0.55,1] 后重新 setElements+render：
+             sceneContentVersion 1→2，fboB 中心变为 [56,164,150,255]（玻璃随真实 Scene 内容变化）。
+   → 证明 glass-shape 实际采样内部 Scene FBO（非壁纸/DOM 截图）、使用上游真实渲染链路，且 R-21 缓存失效有效。
+
+3) 视觉限制（如实记录）：
+   next-card 位于 Hero 下方，其后方真实场景仅为纯色页面背景 #f4f6f3；纯色背景经折射后纹理因子不变，
+   因此无法像多彩背景那样肉眼观察“背景图案扭曲/色散”的明显变化；本轮观察到的是：
+   高透明表面色（内部 245 与底色 244 接近而非白 255）、边缘白色高光、阴影与玻璃形状；
+   未使用虚构背景图/演示纹理掩盖该限制。若后续该区域后方出现真实渐变/图文表面（或迁移相邻卡片/列表入 Scene），
+   同一 glass-shape 的折射/模糊/色散/景深效果会自动体现（配置已启用 refraction/depth/chromatic/blur）。
+
+======================================================================
+五、缓存与一致性回归
+======================================================================
+- useBlurCache 全程 true；未修改 blurCacheMissesPerFrame（默认 1）；未全局关闭缓存。
+- 应用初始/条件注册后的按需渲染：live.blurCacheKeys=['scene_home:quick-stats:glass:glass_6_k']；
+  由于上游 blurCacheMissesPerFrame=1 且本站仅按需渲染单帧，首帧 quick-stats 先占用 miss 预算并写入缓存，
+  第二个场景玻璃 next-card 在该帧走 didBlur=false 回退，未写入自己的 scene key；
+  后续若出现新的静止渲染帧（内容高度/布局更新等），quick-stats 命中缓存不再消耗预算，
+  next-card 可写入缓存并在再下一静止帧命中。未修改此全局策略（任务禁止）。
+  动态元素未导致逐帧缓存重算：注册完成后只渲染一帧，空闲 rAF 增量 0。
+- R-21（真实 Renderer 隔离）：
+  修改场景表面颜色后 sceneContentVersion 1→2、玻璃像素随内容更新（见 §四.2）；
+  app 中 Hero/卡片布局变化时 version 递增并清缓存（见 §六）。
+- R-26（真实 Renderer 隔离）：
+  两场景玻璃预热 warm gB=[219,219,255]，keys=[scene_gA_8_k,scene_gB_8_k]；
+  同帧改品红 + setScrollY(2)：sceneScrollChangedThisFrame=true，cache .get 调用次数=0，
+  gB 像素 [255,219,255]（新内容）；useBlurCache=true，keys 不变。✔
+- R-31（真实 Renderer 隔离）：
+  白底 + 红 plain-rect 连续三帧 [255,0,0,255]；蓝→绿渐变 plain-rect 中心 [0,129,126,255]；
+  渐变场景版本增量=1。✔
+- c3d570e 路由修复保留：本轮未修改 methods-render-background.ts；
+  应用 5 次首页↔选座往返以及直接透明 Renderer 多帧渲染均无 GL_INVALID_OPERATION / feedback loop 警告。
+- 多玻璃干扰：quick-stats 与 next-card 同时存在时像素各自正确（quick-stats 顶部 Hero 色、next-card 页面底色透明），
+  缓存 key 按元素 id 区分，无互相命中错误。
+
+======================================================================
+六、生命周期 / 路由 / 滚动 / 尺寸 / 异常回退
+======================================================================
+1) 首次加载（含条件卡片测试注入）：
+   status=ready，owners=5，elementCount=6，elementIds 顺序见 §二，canvases=2（Stage + 旧底栏过渡 canvas），
+   Stage Renderer=1 / WebGL Context=1，programs=19/19，attrs={hero:on,qs:on,nc:on}，
+   nc background=rgba(0,0,0,0)、shadow=none。
+2) 条件卡片出现/消失生命周期：
+   - 预约存在：next-card 渲染，attr=on，owners=5，elements=6；
+   - 预约清空（m.store.reservations=[]）：next-card 卸载，attr=null，owners=3
+     （home:hero:scene、home:quick-stats:scene、home:quick-stats:glass），elements=4，无残留 owner；
+   - 再次注入预约：重新注册 owners=5，elements=6，elementIds 顺序不变，attr=on。
+3) 双 owner 部分注册失败测试（测试期包装 service.register：home:next-card:glass 返回 false）：
+   - 控制台记录 `[glass-scene-card] scene registration failed: Error: register(home:next-card:glass) returned false`；
+   - Registry owners 保持 3（已成功注册的 home:next-card:scene 被回滚清理，不残留）；
+   - next-card attr=null，background=rgb(255,255,255)，box-shadow 恢复原值（DOM 回退正常）；
+   - 其它 owner（Hero、S2-A 卡片）未受影响。刷新页面后正常注册 owners=5（失败实例已正确清理）。
+4) 路由往返 5 次（真实 DOM 点击：首页→立即选座→底部首页）：
+   每次 book 页：Stage ready，owners=0，elements=0，canvases=2，Stage canvas 节点 identity 不变；
+   每次返回首页（未注入预约，loadMine 无令牌清空）：owners=3，elements=4，attrs=[hero:on, qs:on, nc:null]，status=ready；
+   返回后重新注入预约（模拟真实数据到达）：owners=5，elements=6，attrs=[on,on,on]，顺序不变；
+   记录（round / 返回时 owners/elements/ver/setEl / 注入后 owners/elements/ver/setEl）：
+     initial(无预约) 3/4/1/1
+     1: ret 3/4/3/3   card 5/6/9/6
+     2: ret 3/4/15/10 card 5/6/21/13
+     3: ret 3/4/27/17 card 5/6/33/20
+     4: ret 3/4/39/24 card 5/6/45/27
+     5: ret 3/4/51/31 card 5/6/57/34
+   （QA 无后端/未登录：每轮返回时 loadMine 清空 store 预约，再注入数据会使卡片短暂经历 mount/unmount/重注册，
+     因此每轮产生多次提交使 setEl/ver 增长；真实登录/后端可用时由 loadMine 异步返回数据，卡片在数据到达后注册，
+     无额外测试注入往返；全程无重复 owner、无 GL 警告。）
+   Console 全量 42 条中匹配 Feedback/GL_INVALID/Uncaught/TypeError/Vue warn/glass-scene-card = 0（仅 API 500）。
+5) 页面滚动（临时插入 400px spacer 于 .page.home 底部，测试后移除）：
+   插入后页面可滚动，桌面滚动条使内容宽度 403→388，适配器重测（setEl 14→17、version 14→21、contentHeight 900→1115）；
+   scrollTo(0,120)：window.scrollY=120、Host/live scrollY=120；
+     hero screen rect top=-120/bottom=210；quick-stats top=180/bottom=262.5；next-card top=276.5/bottom=345.5；
+     继续 scrollTo(0,180)：window.scrollY=180、hostScrollY=180，setEl 保持 17、version 保持 21（普通滚动不提交元素表）；
+     next-card screen top=276.5→216.5，随滚动正确移动，玻璃面与 DOM 对齐；
+     滚动截图采样：hero(60,100)=(15,117,108)，next-card 中心(250,310)=(245,247,244)，pageBg(200,380)=(244,246,243)，
+     quick-stats 顶(60,190)=(220,233,232)、下(60,250)=(253,254,253)。
+   移除 spacer + 回到顶部：contentHeight=900、scrollY=0、next-card top=396.5，布局恢复。
+6) 视口 / DPR 模拟（Emulation 390×844 @ DPR2）：
+   stage css=[390,844]，canvas/FBO=[780,1688]，hostDpr=2，rendererResizeCalls=2，dprChangeEvents=1；
+   owners=5，elements=6，elementIds 顺序不变，attrs 全 on；
+   hero=(0,0,390,330)，quick-stats=(16,300,358,82.5)，next-card=(16,396.5,358,69)；
+   尺寸重测后 version=39。清除 Emulation 并重新加载恢复 403 宽度状态。
+7) Stage 初始化失败（仅 #glass-stage getContext('webgl')→null 注入，测试后移除）：
+   Stage status=failed(phase=renderer, message='WebGL not supported')，canvasAttached=false，owners=0，
+   canvases=['glass-tabbar-canvas']；
+   attrs 全部 null；hero CSS 原始渐变恢复；quick-stats 与 next-card 均 background=rgb(255,255,255)、
+   box-shadow=rgba(20,42,35,0.07) 0 10px 30px 恢复；旧底栏 tabbar--glass + canvas 正常。
+8) Context Lost（#glass-stage loseContext）：
+   注入预约后 owners=5；loseContext 后 status=context-lost，canvasAttached=false，contextLost=true，
+   rendererDisposed=1，canvasRemoved=1，canvases=['glass-tabbar-canvas']；
+   attrs 全 null；hero CSS 渐变、quick-stats 与 next-card 白底+阴影全部恢复；旧底栏 canvas 仍存在。
+
+======================================================================
+七、资源与性能
+======================================================================
+- Canvas：2（Stage #glass-stage + 旧底栏 glass-tabbar-canvas 过渡实现；本轮禁止迁移 TabBar，故总 DOM canvas 仍为 2，
+  并非新增；全局 Stage 仍为单 Canvas / 单 WebGL Context / 单 Renderer / 单 Host）。
+- Stage：Renderer=1，Context=1，owners=5（含 next-card 2 个），Scene 元素=6，Program 19/19 linked。
+- 应用卸载（含 next-card 已注册）GL 计数：create/delete
+  texture 47/47、framebuffer 40/40、program 40/40、buffer 2/2（净差 0），canvases 归零，unmountError=null。
+  与 S2-B 对比：texture 44→47（+3）、framebuffer 38→40（+2）、program/buffer 不变
+  （glass-shape 的 innerShadow 等 post 通道使用既有缓存资源；dispose 全部释放）。
+- 空闲：静置 1000ms requestAnimationFrame 增量 0；needsRedraw=false、rafId=null、animRafId=null。
+- 滚动：滚动过程不触发 setElements/FBO 重建；仅内容高度/布局变化触发 setContentHeight/适配器更新。
+- 场景签名：next-card 两个元素进入 S1-F 全配置签名；新增 glass 光学参数变化可触发 sceneContentVersion 失效（未改机制）。
+- 缓存命中/miss：
+  应用按需单帧：quick-stats 首帧 miss→写入 scene key；next-card 因 blurCacheMissesPerFrame=1 首帧 deferred（didBlur=false）；
+  后续静止帧可命中/补齐（受上游策略限制，未修改）；
+  隔离 Renderer：next-card 单独场景 key 首帧写入、frame2 命中（fboB 一致）、frame3 .get=1、内容变化后 version 1→2 重算。
+
+======================================================================
+八、构建
+======================================================================
+npm run build：成功；138 modules transformed
+  dist/index.html                   0.63 kB │ gzip:   0.43 kB
+  dist/assets/index-DLZ7xPXC.css   30.37 kB │ gzip:   6.49 kB
+  dist/assets/index-CietcGxq.js   494.49 kB │ gzip: 151.41 kB
+  唯一警告：vendor/renderer/index.ts "use client" directive ignored（既有）
+
+======================================================================
+九、已知问题 / 未验证
+======================================================================
+- 纯色背景限制：next-card 后方真实场景只有 #f4f6f3 纯色，无法观察图案折射变形；玻璃透明、边缘高光、阴影已体现，
+  折射/模糊/色散/景深参数已由上游 glass-shape 启用并验证内部 Scene FBO 采样；未伪造背景。
+- 上游 blurCacheMissesPerFrame=1 与按需单帧渲染：多场景玻璃时首帧仅第一个玻璃写入 blur cache，
+  后注册玻璃首帧延迟模糊；未修改全局缓存策略（任务禁止）。
+- QA 测试数据注入（无后端/未登录）：返回首页时 loadMine 会清空 store 预约，需重新注入验证 next-card；
+  真实登录后端下由 loadMine 数据驱动；条件卡片消失/重现生命周期已单独验证 owner 正确清理/恢复。
+- 未验证：iOS Safari、真机触摸/滚动、真实设备 DPR/地址栏/软键盘、显存/低端 GPU、多玻璃同屏滚动成本；
+  DOM 文字/标签/chevron 不参与 WebGL 折射（架构约定）。
+- 既有遗留（非本轮引入）：旧底栏独立 canvas/renderer（S3 迁入后总 Canvas 才降为 1）；
+  Stage 失败后 Registry 条目残留（无 GL 泄漏）；本轮新增的卡片部分注册失败清理针对
+  use-glass-scene-card 的 scene/glass 两 owner 已验证。

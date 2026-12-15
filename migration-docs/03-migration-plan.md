@@ -34,6 +34,10 @@
 > **第十六轮更新（2026-12-14）**：**S2-A 完成** —— 首页 `.quick-stats.card`（今日空闲座位 / 开放区域 / 天可预约）的视觉表面改由全局 Stage 绘制：两个 owner（`home:quick-stats:scene` layer=scene 背景表面、`home:quick-stats:glass` layer=page-glass 玻璃体），玻璃 `independentBackdrop:false` 采样 renderer 内部 Scene FBO；DOM 保留文字并位于画布之上；Stage 画布改为透明（`alpha:true`）只绘制玻璃区域。新增 vendor 最小补丁 S2-A（`VENDOR.md` §3.8 / `VENDOR-PATCH-S2A.diff`）。实现记录见 `17-s2-a-home-card-migration.md`，验收与截图见 `qa/s2-a-home-card-tests.txt`、`qa/s2-a-home-*.png`。**S2-B（其它表面/卡片）本轮未开始**，等待下一轮授权。
 >
 > **第十七轮更新（2026-12-15）**：**S2-B 完成** —— 首页 Hero 的真实 CSS 渐变背景（`radial-gradient(120% 90% at 88% 0%, rgba(226,163,60,.34), transparent 55%)` + `linear-gradient(150deg, #119a8c 0%, #0f766e 46%, #0b5751 100%)`）迁入全局 WebGL Scene：新增 owner `home:hero:scene`（layer=scene，2 个 `plain-rect`：linear 底层 + radial 叠加层）；S2-A 卡片保留，卡片 backdrop 顶部裁剪到 Hero 底部、Scene 顺序为 Hero 渐变 → 卡片场景表面 → 卡片玻璃；玻璃通过内部 Scene FBO 采样 Hero 渐变。新增 vendor 最小补丁 S2-B（`VENDOR.md` §3.9 / `VENDOR-PATCH-S2B.diff`：`plain-rect` 可选 linear/radial `gradient` 与逐角 `cornerRadii`，默认 solid 行为不变）；实现记录与验收见 `18-s2-b-hero-background-migration.md`、`qa/s2-b-hero-background-tests.txt`、`qa/s2-b-hero-*.png`。**S2-C 及其它页面/卡片/TabBar 本轮未开始**。
+>
+> **第十七轮补充修复**：首页↔选座路由往返后 Hero/玻璃丢失（透明分支 `renderBackground()` 未解绑纹理单元 0 导致 feedback loop，plain-rect draw 被 WebGL 丢弃）；已在 `methods-render-background.ts` 透明分支清屏前解绑单元 0 修复（`VENDOR.md` §3.10 / `VENDOR-PATCH-S2B-ROUTE-RETURN.diff`，提交 `c3d570e`），记录见 `qa/s2-b-route-return-regression.txt`。
+>
+> **第十八轮更新（2026-12-15）**：**S2-C 完成** —— 首页第二张真实业务卡片 `.next-card.card`（“下一场”预约卡片）迁移为上游 `glass-shape` 透明液态玻璃（高透明 surfaceColor、lens 折射、blur/saturation/depth/chromatic、白色 rim highlight、内外阴影），显式 `independentBackdrop:false` 采样内部 Scene FBO；未选择「选择区域」（外层无稳定视觉表面、内部为动态列表/错误占位）。新增 owners `home:next-card:scene` / `home:next-card:glass`，Scene 顺序 Hero→quick-stats backdrop→next-card backdrop→quick-stats glass→next-card glass；`use-glass-scene-card.js` 支持完整 glass 参数（S2-A 默认不变）、组件 ref `$el`、条件卡片生命周期与双 owner 部分注册失败回滚清理。本轮未新增 vendor 补丁。实现记录见 `19-s2-c-home-glass-card-migration.md`，验收与截图见 `qa/s2-c-home-glass-card-tests.txt`、`qa/s2-c-*.png`。**S2-D / 其它页面 / TabBar 未开始**。
 
 ---
 

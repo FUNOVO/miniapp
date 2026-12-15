@@ -625,3 +625,20 @@
 | R-24（F4-B 残余） | 首页 Hero 渐变已入 Scene（第 2 个真实表面）；玻璃采样到 Hero 渐变；DOM 文字/按钮/`::after` 保留上层不参与折射；其余表面/页面未迁移 |
 | R-27 / R-28 | 桌面/模拟 DPR2/3 与 resize 已复测通过；真机显存/地址栏/软键盘仍未验证 |
 | 新增 | Hero CSS 渐变由 S2-B 最小 vendor 补丁表达（linear/radial + ≤3 stops）；不支持 conic/repeating/任意多 stop；径向透明停止以同色 alpha=0 近似（抽样与 CSS 差 ≤1/255）；两适配器同一布局变化可能产生 2 次提交（已知小开销） |
+
+---
+
+## 第十八轮更新（S2-C 首页第二个玻璃卡片迁移，2026-12-15）
+
+> 仅追加当前状态，不修改历史结论。实现细节见 `19-s2-c-home-glass-card-migration.md`，证据见 `qa/s2-c-home-glass-card-tests.txt`。
+
+| 项 | 当前状态 |
+|---|---|
+| 迁移目标 | 首页 `.next-card.card`（下一场预约真实业务卡片，单卡条件展示）；未选择「选择区域」（外层无视觉容器，内部动态列表/错误占位） |
+| 上游 glass-shape | 复用 kind='glass-shape' + Renderer/Shader；`independentBackdrop:false` 采样内部 Scene FBO；参数 surface α0.08 / refraction 18,-28 / blur 8 / saturation1.15 / depthEffect / chromatic / highlight mode2 white .55 / 内外阴影；未新增 vendor 补丁 |
+| R-21 / R-26 / R-31 / c3d570e | 回归通过；`useBlurCache=true` 未变；路由往返 5 次无 GL_INVALID/feedback，无重复 owner，同 Stage Canvas/Renderer |
+| 适配器加固 | `use-glass-scene-card.js` 支持完整 glass 参数（S2-A 默认不变）、组件 ref `$el`、条件卡片出现/消失 watch+必连性兜底、register/update 返回值检查、scene/glass 双 owner 部分注册失败回滚清理；部分注册失败测试通过 |
+| 视觉限制 | 卡片后方真实场景仅为纯色 #f4f6f3，无法观察图案折射变形；高透明（内部 245 vs 底色 244，非白 255）、白色边缘高光、阴影与圆角已体现；未伪造背景 |
+| 已知策略限制 | 上游 `blurCacheMissesPerFrame=1` + 按需渲染：多场景玻璃首帧仅第一个玻璃写入 blur cache，next-card 首帧 deferred；隔离 Renderer 验证其 scene_ 缓存写入/命中/内容失效；未修改全局缓存策略 |
+| 资源 | Stage Renderer 1 / Context 1；总 DOM canvas 2（Stage + 旧底栏过渡）；owners 5；Scene 元素 6；卸载 texture 47/47、framebuffer 40/40、program 40/40、buffer 2/2；空闲 rAF 0 |
+| 未验证 | iOS Safari、真机触摸/滚动、真实设备 DPR/地址栏/软键盘/显存、低端 GPU、多玻璃同屏滚动成本（[待真机验证]） |
