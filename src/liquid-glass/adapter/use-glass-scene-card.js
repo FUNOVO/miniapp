@@ -58,16 +58,32 @@ export function useGlassSceneCard(elRef, options = {}) {
     const w = rect.width
     const h = rect.height
 
+    // S2-B: when a real page background (e.g. the Home hero gradient) is
+    // already in the Scene above/behind this card's overlap region, clip the
+    // flat page-background backdrop to start at that boundary so the glass
+    // samples the real background there instead of this solid fallback.
+    let backdropTop = y - backdropPadding
+    const backdropBottom = y + h + backdropPadding
+    let backdropClippedTop = false
+    if (typeof options.backdropTopBoundary === 'function') {
+      const boundary = options.backdropTopBoundary(viewport)
+      if (Number.isFinite(boundary) && boundary > backdropTop) {
+        backdropTop = Math.min(boundary, backdropBottom - 1)
+        backdropClippedTop = true
+      }
+    }
+    const backdropCornerRadius = cornerRadius + backdropPadding
+
     const backdrop = {
       id: `${sceneOwnerId}:backdrop`,
       kind: 'plain-rect',
       rect: {
         x: x - backdropPadding,
-        y: y - backdropPadding,
+        y: backdropTop,
         w: w + backdropPadding * 2,
-        h: h + backdropPadding * 2,
+        h: Math.max(1, backdropBottom - backdropTop),
       },
-      cornerRadius: cornerRadius + backdropPadding,
+      cornerRadius: backdropCornerRadius,
       refractionHeight: 0,
       refractionAmount: 0,
       depthEffect: false,
@@ -87,7 +103,12 @@ export function useGlassSceneCard(elRef, options = {}) {
       isInteractive: false,
       scroll: true,
       independentBackdrop: false,
-      plainRect: { color: backdropColor },
+      plainRect: {
+        color: backdropColor,
+        ...(backdropClippedTop
+          ? { cornerRadii: [0, 0, backdropCornerRadius, backdropCornerRadius] }
+          : {}),
+      },
     }
 
     const glass = {
@@ -165,15 +186,29 @@ export function useGlassSceneCard(elRef, options = {}) {
     measure()
   }
 
+  function observeTargets(observer, el) {
+    let node = el
+    while (node && node !== document.documentElement) {
+      try {
+        observer.observe(node, { box: 'border-box' })
+      } catch (e) {
+        observer.observe(node)
+      }
+      if (node === document.body) break
+      node = node.parentElement
+    }
+  }
+
   onMounted(() => {
     measure()
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver(() => measure())
-      if (elRef.value) observer.observe(elRef.value)
-      // The card's DOCUMENT position changes when content above it changes
-      // (e.g. the announcement bar appears) — that changes the body height, so
-      // observing the body catches those layout shifts.
-      if (typeof document !== 'undefined' && document.body) observer.observe(document.body)
+      // Observe the card box AND its ancestor chain (border-box): a change in
+      // content above the card (e.g. a taller hero / an announcement bar)
+      // moves the card without resizing it, so observing only the card (or
+      // body content-box when the page is shorter than the viewport) misses
+      // the position change.
+      if (elRef.value) observeTargets(observer, elRef.value)
     }
     if (typeof window !== 'undefined') window.addEventListener('resize', onWindowResize, false)
   })

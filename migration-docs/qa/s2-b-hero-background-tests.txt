@@ -1,0 +1,227 @@
+S2-B 首页 Hero 渐变背景迁移 · 验证记录（第十七轮）
+环境：IDE 内置 Chromium（ANGLE / NVIDIA GeForce RTX 3050 Laptop GPU, D3D11），WebGL 1.0，DPR=1，
+      实际视口 511×680（IDE 内置窗口），页面 http://127.0.0.1:5173/；后端未启动（/api/reader/* 500，不影响布局）。
+基线：工作区基线 HEAD 8fe02ec（S2-A）；使用 `git archive 8fe02ec` 临时目录 + 临时 dev server(5174) 采集迁移前截图与像素，测试后已停止并清理。
+测量方式：Host DEV 快照 window.__glassStage.snapshot()、DOM getBoundingClientRect/getComputedStyle、
+      运行时注入（仅测试期，不写入仓库）：ResizeObserver 临时 spacer、GL create/delete 计数器、getContext 失败注入、
+      WEBGL_lose_context.loseContext()、动态 import vendor Renderer 的隔离回归（R-21/R-26/R-31）。
+说明：本轮只迁移首页 Hero 渐变背景；未迁移整个首页/Book/Mine/TabBar，未创建第二个常驻 Canvas/Renderer。
+
+======================================================================
+一、Hero 原始 CSS 与迁移后配置
+======================================================================
+原始 CSS（HomeView.vue .hero）：
+  position: relative; padding: 22px 20px 56px; overflow: hidden; color: #f3faf7;
+  background:
+    radial-gradient(120% 90% at 88% 0%, rgba(226, 163, 60, 0.34), transparent 55%),
+    linear-gradient(150deg, #119a8c 0%, #0f766e 46%, #0b5751 100%);
+  border-radius: 0 0 30px 30px;
+  .hero::after: absolute right -70 bottom -110 260×260 border 34px solid rgba(255,255,255,.07) radius 50%
+实测（511×680，scrollY=0）：
+  hero rect = (25.5, 0, 460, 330)，border-radius 0 0 30px 30px；
+  card (.quick-stats) rect = (41.5, 300, 428, 82.5)，与 hero 重叠 30px（300..330）；
+  stage rect = (25.5, 0, 460, 680)，z-index=1；.hero z-index=1（DOM 在 Stage 之后绘制）；.home-body z-index=2。
+
+迁移后注册（owner home:hero:scene，layer=scene，单 owner 2 个元素）：
+  element 1: home:hero:scene:linear，kind=plain-rect，rect={25.5.. 相对 stage x=0,y=0,w=460,h=330}，
+    scroll=true，cornerRadius=30，plainRect.cornerRadii=[0,0,30,30]，useContinuousSdf=false，
+    plainRect.color=[15/255,118/255,110/255,1]（fallback），
+    plainRect.gradient={type:'linear', angleDeg:150, stops:[
+      {offset:0, color:[17/255,154/255,140/255,1]},
+      {offset:0.46, color:[15/255,118/255,110/255,1]},
+      {offset:1, color:[11/255,87/255,81/255,1]}]}
+  element 2: home:hero:scene:radial，kind=plain-rect，同 rect/圆角/scroll，
+    plainRect.gradient={type:'radial', center:[0.88,0], radius:[1.2,0.9], stops:[
+      {offset:0, color:[226/255,163/255,60/255,0.34]},
+      {offset:0.55, color:[226/255,163/255,60/255,0]}]}
+  （CSS 多层背景：先绘制 linear 底层，再绘制 radial 叠加层；transparent 用同色 alpha=0 表达，避免黑边）
+S2-A 卡片 owner（保留）：
+  home:quick-stats:scene（layer=scene）：backdrop plain-rect，rect 下边界被裁剪到 hero.bottom（y=330），
+    顶部角改为方形 cornerRadii=[0,0,26,26]，底部保持圆角 26；颜色 #f4f6f3（页面 --bg）；
+  home:quick-stats:glass（layer=page-glass）：glass-shape，independentBackdrop=false，blurRadius=6。
+
+======================================================================
+二、注册表顺序 / 单例 / 初始加载
+======================================================================
+初始 / 加载完成后：
+  owners（按 layerOrder→seq 排序）：
+    home:hero:scene         layer=scene      layerOrder=0  seq=1  elements=[linear, radial]
+    home:quick-stats:scene  layer=scene      layerOrder=0  seq=2  elements=[backdrop]
+    home:quick-stats:glass  layer=page-glass layerOrder=10 seq=3  elements=[glass]
+  live.elementIds = [
+    'home:hero:scene:linear',
+    'home:hero:scene:radial',
+    'home:quick-stats:scene:backdrop',
+    'home:quick-stats:glass:glass'
+  ]   ← 绘制顺序：Hero 渐变 → 统计卡片场景底色 → 统计玻璃
+  session: canvas 数量=2（#glass-stage + 旧底栏 glass-tabbar-canvas）；Stage rendererCreated=1、disposed=0；
+  Stage programs=19 created / 19 linked；useBlurCache=true；
+  live.blurCacheKeys=['scene_home:quick-stats:glass:glass_6_k']；sceneContentVersion=1；
+  registrySetElementsCalls=1、registrySceneChanges=1、registryCacheInvalidations=1；
+  attrs: hero data-glass-scene='on'、card data-glass-scene='on'；
+  hero computed backgroundImage=none（CSS 渐变已让位，无双层渐变）；card computed background transparent。
+控制台：仅后端未启动导致的 /api/reader/meta、/api/reader/announcements 500；无 JS 异常、无 shader/link 错误。
+
+======================================================================
+三、像素证据（实际页面截图像素采样）
+======================================================================
+截图（均为 511×680 同一视口，来自实际运行页面）：
+  migration-docs/qa/s2-b-hero-before.png         迁移前（8fe02ec：Hero CSS 渐变 + S2-A 玻璃卡片）
+  migration-docs/qa/s2-b-hero-after.png          迁移后（Hero WebGL 渐变 + 玻璃卡片）
+  migration-docs/qa/s2-b-hero-overlap.png        Hero/卡片重叠区域裁剪
+  migration-docs/qa/s2-b-hero-glass-zoom.png     玻璃区域局部放大（2×）
+  migration-docs/qa/s2-b-hero-after-scrolled.png 滚动后（scrollY=140）
+
+1) 迁移前（S2-A）像素：
+   hero(60,100)=(16,138,126)   hero(400,100)=(41,119,99)   hero(400,260)=(12,98,91)
+   card 顶重叠区(60,305)=(251,252,251)  (60,315)=(253,254,253)  (60,325)=(253,254,253)
+   card 顶重叠区(400,305)=(253,254,253) (400,325)=(253,254,253)
+   card 中/下部(60,340/360)=(253,254,253) (400,370)=(253,254,253)
+   pageBg(10,400)=(244,246,243)
+   → 迁移前玻璃卡片整体为白色（底部 #f4f6f3 叠加白 0.86），与 Hero 无关。
+
+2) 迁移后像素：
+   hero(60,100)=(16,138,127)   hero(400,100)=(41,120,100)  hero(400,260)=(12,98,92)
+   （与迁移前 Hero 同点误差 ≤1/255，说明线性+径向渐变还原颜色/方向一致）
+   card 顶重叠区（Hero 区域内，y=300..330）：
+     (60,302)=(218,232,231) (60,305)=(219,233,232) (60,310)=(220,234,233)
+     (60,315)=(222,235,234) (60,320)=(224,237,236) (60,325)=(230,240,239)
+     (400,305)=(221,232,231) (400,315)=(221,232,232) (400,325)=(229,238,237)
+   card 中/下部（Hero 下方页面底色区域）：
+     (60,340)=(251,253,252) (250,340)=(251,252,252)
+     (60,360)=(253,254,253) (400,370)=(253,254,253)
+   pageBg(10,400)=(244,246,243)
+   → 玻璃重叠区不再纯白，而是 Hero 青色渐变（越靠上越明显，约 218..230 的 RGB）；
+     与白色 0.86 叠加强烈相关：Hero 青 (约 20,120,110) ×0.86 + 白×0.14 + 玻璃模糊 ≈ 观测值；
+     玻璃下方区域仍为 #f4f6f3 叠加白 0.86 ≈ 253，与迁移前一致。
+   → 证据同时覆盖：玻璃采样内部 Scene FBO（blur key 前缀 scene_、非 wallpaper_）、
+     玻璃区域出现 Hero 渐变颜色变化、重叠区无纯色背景覆盖；局部放大图可见边缘高光与玻璃面过渡。
+
+3) 滚动后（临时插入 900px spacer，scrollY=140；card 屏幕 top=160，hero 屏幕 bottom=190）：
+   hero(40,80)=(15,122,113)   hero(440,80)=(13,100,93)
+   card 顶重叠区(60,165)=(219,233,232) (60,175)=(222,235,234) (60,185)=(230,240,239)
+   card 下部(60,210)=(253,254,253) (400,225)=(253,254,253)
+   pageBg(5,300)=(244,246,243)
+   → 滚动后玻璃随卡片移动、与 Hero 30px 重叠区仍正确显示 Hero 渐变，无错位/无旧位置缓存颜色。
+
+======================================================================
+四、滚动 / 尺寸 / 生命周期
+======================================================================
+1 原生滚动（内容高度同步）：
+   插入 spacer 前 scrollHeight=contentHeight=680；插入 900px spacer：
+   contentHeight 680→1532（setContentHeightCalls 1→2），setElements 保持 1，version 保持 1（无配置变化）。
+   window.scrollTo(0,140)：Host viewport.scrollY=140、live.scrollY=140（setScrollYCalls 1→2）、
+   setElements 保持 1、version 保持 1、blurCacheKeys 保持 ['scene_home:quick-stats:glass:glass_6_k']；
+   无错误复用旧位置缓存（见像素 §三.3）。
+   移除 spacer 并回滚 scrollTo(0,0)：contentHeight 恢复 680、scrollY=0、card 回到 (41.5,300,428,82.5)。
+
+2 Hero 尺寸变化（R-21 / 布局更新）：
+   hero.style.paddingBottom 56→80：hero rect 高度 330→354，card top 300→324；
+   sceneContentVersion 1→5（hero 配置变化 + 卡片 backdrop 下边界变化），
+   registrySetElementsCalls 1→3、registrySceneChanges 1→3、registryCacheInvalidations 1→3；
+   恢复 paddingBottom 后：card top 回到 300，version→9，setElements→5，cacheInvalidations→5；
+   无旧几何/旧缓存残留（S1-F 全配置签名 + sceneVersion 机制工作正常）。
+   说明：一次布局变化由 Hero / 卡片两个适配器分别提交，因此 version/setElements 增加多次；
+   属于当前两适配器分别 measure 的已知开销，不导致错误。
+
+3 视口 / DPR 模拟（Emulation.setDeviceMetricsOverride）：
+   390×844 @ DPR2：stage css=[390,844]，drawing=[780,1688]，fbo=[780,1688]，
+     host dpr=2，live dpr=2，rendererResizeCalls=2，dprChangeEvents=1；
+     hero rect=(0,0,390,330)，card rect=(16,300,358,82.5)，owners 3，elementIds 4，attrs 均 on，
+     version 11→16，setElements +2（hero/card 适配器因宽度重测）。
+   390×844 @ DPR3：rawDpr=3，capped hostDpr=2，canvas/FBO 仍 [780,1688]，dprChangeEvents=2，resizeCalls 保持 2（上限策略不变）。
+   清除 Emulation 后重新加载恢复正常 511×680 状态。
+
+4 路由往返（home → book → home）：
+   （承接 §四.2 恢复后的状态：setElements=5、version=9）
+   #/book：Stage status=ready，owners=[]，elementIds=[]，setElements 5→6（离开首页注销 3 owner，一次合并提交），canvases=2（Stage 保留 + 旧底栏）；
+   #/：重新注册 3 owner（seq 4,5,6），elementIds 顺序恢复 4 个，attrs on，heroBg=none，
+     setElements 6→7（返回首页注册 3 owner，一次合并提交），version 11（重测），blurCacheKeys 恢复 scene_home:quick-stats:glass:glass_6_k。
+   无重复 owner / 无孤儿元素；旧底栏独立运行不受影响。
+
+5 空闲状态：静置 1000ms，requestAnimationFrame 增量 0；live.needsRedraw=false、rafId=null、animRafId=null；
+   canvases=2，owners=3，elementCount=4，toggleGroupIds=[]，useBlurCache=true。
+
+6 应用卸载（GL 资源计数）：
+   create/delete: texture 44/44、framebuffer 38/38、program 40/40、buffer 2/2（净差 0）；
+   unmountError=null，canvases 归零；与 S2-A 的 GL 计数完全一致（新增渐变 plain-rect 不新增 FBO/纹理/Program/Buffer）。
+
+======================================================================
+五、异常回退
+======================================================================
+1 Stage 初始化失败（注入：仅 #glass-stage 的 getContext('webgl')→null）：
+   Stage status=failed, failurePhase='renderer', failureMessage='WebGL not supported', canvasAttached=false,
+   canvases=[glass-tabbar-canvas]（Stage canvas 已移除，旧底栏保持）；
+   owners=0；hero data-glass-scene=null，hero backgroundImage 恢复原始 radial+linear 渐变；
+   card data-glass-scene=null，card background=rgb(255,255,255)、box-shadow 恢复原值；
+   tabbar class='tabbar tabbar--glass'，旧底栏玻璃仍正常。
+   → Hero 迁移失败时完整保留原 DOM 渐变与卡片 DOM；WebGL 正常时 CSS 背景为 transparent（无双层渐变）。
+
+2 WebGL Context Lost（对 #glass-stage 调 WEBGL_lose_context.loseContext()）：
+   status='context-lost'，contextLost=true，canvasAttached=false，rendererDisposed=1，canvasRemoved=1；
+   canvases=[glass-tabbar-canvas]；hero/card attrs 移除，hero CSS 渐变恢复、card DOM 样式恢复；
+   之后切换 #/book → #/：registrySetElementsCalls 保持 1（不再提交），owners 保持残留（Host 已知残留，无 GL 泄漏）；
+   旧底栏仍正常。
+   （失败后重新加载页面可恢复新 Stage 实例。）
+
+======================================================================
+六、Cache 回归（R-21 / R-26 / R-31，独立真实 Renderer 直接验证 + 应用验证）
+======================================================================
+1 R-31（solid 背景路径 plain-rect 逐帧绘制 + gradient uniform 复位）：
+   真实 Renderer，200×160，backgroundColor=[1,1,1]，单个红色 plain-rect：
+     frame1=[255,0,0,255]，frame2=[255,0,0,255]，frame3=[255,0,0,255]  ✔
+   在同一 Renderer 中先渲染渐变 plain-rect（蓝→绿），再渲染 solid 红 plain-rect：
+     solid 中心=[255,0,0,255]（gradient 程序状态未污染 solid 路径）  ✔
+     渐变中心=[0,65,190,255]（蓝→绿插值正常）  ✔
+   → R-31 修复保持有效；新增 gradient 分支不影响 solid 路径。
+
+2 R-21（场景内容变化/渐变参数变化失效）：
+   应用中：Hero padding 变化 → sceneContentVersion 1→5（回退→9），registryCacheInvalidations 1→3（回退→5），
+   旧几何缓存被失效（见 §四.2）。
+   Renderer 隔离：渐变 plain-rect 停止参数从蓝→绿改为品红→黄：sceneContentVersion 3→4，
+   重新 render 后中心像素 [0,65,190,255] → [255,65,190,255]，无旧缓存残留。  ✔
+   R-26 测试中 b1 色块改品红后：gB 像素由暖蓝 [219,219,255] 变为品红 [255,219,255]，说明旧场景缓存未被复用。✔
+
+3 R-26（滚动帧不查 scene cache / 静止命中）：
+   真实 Renderer，两个场景色块 b0(红)/b1(蓝) + 两个场景玻璃 gA/gB（scroll=true，independentBackdrop=false，
+   blurRadius=8，useBlurCache=true，blurCacheMissesPerFrame=4）：
+     预热 keys=['scene_gA_8_k','scene_gB_8_k']，warm gB 像素 [219,219,255]；
+     同帧 b1 改品红 + setScrollY(2)：sceneScrollChangedThisFrame=true，
+       backdropBlurCache.get 调用次数=0（滚动帧不查缓存），gB 像素 [255,219,255]（新内容）；
+     停止滚动后静止帧：gB 像素 [255,219,255]（新内容保持）；
+     静止稳定帧缓存 .get 调用次数=2（正常命中），useBlurCache=true，cache keys 不变。  ✔
+
+4 缓存策略：useBlurCache 全程 true；blurCacheMissesPerFrame 未改；无全局关闭缓存；无新增缓存 key 格式。
+
+======================================================================
+七、资源 / 性能观察
+======================================================================
+- Canvas 数量：2（Stage #glass-stage + 旧底栏 glass-tabbar-canvas）；Stage Renderer=1；Stage WebGL Context=1。
+- Stage owner 数量：3（home:hero:scene、home:quick-stats:scene、home:quick-stats:glass）；
+  Stage Scene 元素：4（2 Hero 渐变 + 1 卡片 backdrop + 1 玻璃）。
+- Program：19/19 created & linked（与迁移前一致；新增 gradient 仅加 uniform，不增加 program）；
+  GL 计数（应用卸载前后）：texture 44/44、framebuffer 38/38、program 40/40、buffer 2/2，净差 0。
+- 空闲 rAF：静置 1000ms 增量 0；needsRedraw=false、rafId=null、animRafId=null。
+- 滚动：不触发 setElements/FBO 重建；contentHeight 变化只触发 setContentHeight；滚动帧不查 scene cache。
+- 场景签名：新增 gradient/cornerRadii 字段进入 S1-F 全配置规范化签名；当前 4 元素/小配置，未见明显开销；
+  一次布局变化产生 two-adapter 多次提交（见 §四.2），后续若表面数量增长可再评估合并。
+
+======================================================================
+八、构建
+======================================================================
+npm run build：成功；138 modules transformed
+  dist/index.html 0.63 kB (gzip 0.43)
+  dist/assets/index-*.css 30.28 kB (gzip 6.48)
+  dist/assets/index-*.js 492.88 kB (gzip 150.89)
+  唯一警告：vendor/renderer/index.ts "use client" directive ignored（既有）
+
+======================================================================
+九、未验证 / 已知差异
+======================================================================
+- 仅桌面 Chromium（ANGLE/NVIDIA）验证；iOS Safari、真机触摸、真实设备 DPR/地址栏/软键盘/显存未验证（沿用既有待真机标记）。
+- Hero ::after 圆环与圆角仍由 DOM 承担（WebGL 渐变仅还原背景色与底部圆角）；DOM 文字/按钮不参与 WebGL 折射（架构约定）。
+- 径向渐变透明停止用同色 alpha=0 表达；抽样颜色与 CSS 基线差 ≤1/255，但不是逐像素绝对一致。
+- 渐变语义当前支持 linear/radial + 最多 3 stops（Hero 需求足够）；未实现任意多 stop / conic / repeating 等 CSS 渐变。
+- Stage 失败后 Registry 条目残留（已知）；失败/Context Lost 无自动 reinit，需刷新或后续显式恢复。
+- use-glass-scene-card 双 owner 部分注册失败仍未清理第一个 owner（既有未修缺口）；
+- 真机/多玻璃同屏滚动性能、低端 GPU、iOS 合成层仍待真机验证。

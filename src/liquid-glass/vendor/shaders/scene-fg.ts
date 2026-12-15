@@ -96,6 +96,16 @@ uniform vec2  uOffset;
 uniform vec2  uSize;
 uniform vec4  uCornerRadii;
 uniform vec4  uColor;       // rgba (premultiplied not required; alpha used as-is)
+// [LOCAL PATCH S2B — see vendor/VENDOR.md §3.9] Optional gradient fill.
+uniform float uGradientMode;    // 0 = solid uColor, 1 = linear, 2 = radial
+uniform vec2  uGradientDir;     // unit direction for linear (top-left coords)
+uniform float uGradientLength;  // linear gradient line length (px, same space as uSize)
+uniform vec2  uGradientCenter;  // radial center relative to element top-left (px)
+uniform vec2  uGradientRadius;  // radial radii (px)
+uniform vec4  uGradientColor0;
+uniform vec4  uGradientColor1;
+uniform vec4  uGradientColor2;
+uniform vec3  uGradientOffsets; // stop offsets x=0, y=1, z=2
 
 ${SDF_GLSL}
 
@@ -116,7 +126,31 @@ void main() {
         if (sdClip > 0.5) discard;
         alpha = 1.0 - smoothstep(-0.5, 0.5, sdClip);
     }
-    gl_FragColor = vec4(uColor.rgb, uColor.a * alpha);
+    vec4 baseColor = uColor;
+    if (uGradientMode > 0.5) {
+        float t;
+        if (uGradientMode < 1.5) {
+            t = dot(localCoord - halfSize, uGradientDir) / max(uGradientLength, 1e-4) + 0.5;
+        } else {
+            vec2 q = (localCoord - uGradientCenter) / max(uGradientRadius, vec2(1e-4));
+            t = length(q);
+        }
+        vec4 gc;
+        if (t <= uGradientOffsets.x) {
+            gc = uGradientColor0;
+        } else if (t < uGradientOffsets.y) {
+            gc = mix(uGradientColor0, uGradientColor1,
+                (t - uGradientOffsets.x) / max(uGradientOffsets.y - uGradientOffsets.x, 1e-4));
+        } else if (t < uGradientOffsets.z) {
+            gc = mix(uGradientColor1, uGradientColor2,
+                (t - uGradientOffsets.y) / max(uGradientOffsets.z - uGradientOffsets.y, 1e-4));
+        } else {
+            gc = uGradientColor2;
+        }
+        // uColor.a carries the enterProgress alpha multiplier in gradient mode.
+        baseColor = vec4(gc.rgb, gc.a * uColor.a);
+    }
+    gl_FragColor = vec4(baseColor.rgb, baseColor.a * alpha);
 }
 `
 

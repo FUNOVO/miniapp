@@ -109,8 +109,34 @@ export type ElementKind =
   | 'progressive-blur'
   | 'text'
 
+export interface PlainRectGradientStop {
+  /** 0..1 along the gradient axis (CSS color-stop position). */
+  offset: number
+  color: [number, number, number, number] // rgba 0..1
+}
+
+/**
+ * [LOCAL PATCH S2B — see vendor/VENDOR.md §3.9] Optional gradient fill for
+ * `plain-rect` (upstream plain-rect is solid color only). Supports up to 3
+ * stops and CSS-like linear/radial geometry relative to the element rect.
+ */
+export interface PlainRectGradientSpec {
+  type: 'linear' | 'radial'
+  /** CSS linear-gradient angle in degrees (0 = up, 90 = right, 180 = down). */
+  angleDeg?: number
+  /** Radial-gradient center as fractions of rect width/height (CSS "at x% y%"). */
+  center?: [number, number]
+  /** Radial-gradient radii as fractions of rect width/height (CSS ellipse size). */
+  radius?: [number, number]
+  stops: PlainRectGradientStop[]
+}
+
 export interface PlainRectSpec {
   color: [number, number, number, number] // rgba
+  /** Optional per-corner radii [topLeft, topRight, bottomRight, bottomLeft] (CSS px). */
+  cornerRadii?: [number, number, number, number]
+  /** Optional gradient fill; when absent, `color` solid fill is used unchanged. */
+  gradient?: PlainRectGradientSpec
 }
 
 export interface ProgressiveBlurSpec {

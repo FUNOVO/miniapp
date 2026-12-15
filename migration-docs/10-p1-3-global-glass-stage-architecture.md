@@ -1086,3 +1086,21 @@ TabBar.vue（保留）
 | 失败回退 | Stage 初始化失败 / Context Lost → 卡片 DOM 恢复原 CSS（白底 + 原阴影），不再提交元素表 | 符合 §9.6（Stage 级 failed → 适配层回退 DOM） |
 | 已知限制 | 折射背景目前是扁平底色（视觉变化细微）；卡片顶部 30px 与 hero 重叠区背景非 hero 渐变；Stage 失败后注册表条目残留在失效 Host 内（无孤儿 GL 元素） | 需在 S2-B 迁入真实页面表面后复核；不宣称已解决 |
 | S2 状态 | S2-A 完成（1 张卡片）；S2-B（其它表面/卡片）未开始 | 本轮未迁移其它卡片/页面/TabBar，未改业务 API 与路由 |
+
+---
+
+## 第十七轮修订说明（S2-B：Hero 渐变背景迁移后追加；历史审计结论保留）
+
+> 本节为第十七轮（S2-B）后的追加修订，不修改/不删除前文历史结论。实施细节见 `migration-docs/18-s2-b-hero-background-migration.md`，数值见 `migration-docs/qa/s2-b-hero-background-tests.txt`。
+
+| 项 | 第十七轮实际情况 | 对本文的说明 |
+|---|---|---|
+| Hero 背景入 Scene | 新增 owner `home:hero:scene`（layer=scene，seq1）：`home:hero:scene:linear` + `home:hero:scene:radial` 两个 `plain-rect`，rect 为 Hero 文档坐标 `scroll:true`，圆角 `[0,0,30,30]` | §8.2 的第二处真实落地；仅迁移 Hero 背景，不迁移 Hero 文字/按钮/整个首页 |
+| 渐变实现 | vendor 最小补丁 S2-B：`plain-rect` 可选 `gradient`（linear/radial，最多 3 stops）与逐角 `cornerRadii`，默认 solid 行为不变 | 登记 `VENDOR.md` §3.9 与 `VENDOR-PATCH-S2B.diff`；全量上游 diff 753 行；优先复用 `plain-rect` 元素类型与 Scene 渲染链路，不引入 DOM 截图/外部图片 |
+| Scene 顺序与重叠区 | 顺序：hero linear → hero radial → card backdrop → card glass；S2-A 卡片 backdrop 顶部裁剪到 hero.bottom（`backdropTopBoundary`），顶角改方形、底角保留圆角 26 | 重叠 30px 区玻璃采样 Hero 渐变（像素由纯白 253 → Hero 青色 219..230），Hero 下方仍采样 #f4f6f3；不覆盖/清除 S2-A 注册元素 |
+| 层级 | `.hero` 设置 `position:relative; z-index:1`（DOM 在 Stage 之后，位于透明 Stage 之上），`.home-body` 保持 z-index:2；`.hero[data-glass-scene='on'] { background: transparent }` | 文字/按钮/`::after` 圆环保持 DOM 上层且可交互；WebGL 正常时无双层渐变；不可用时恢复原 CSS 渐变 |
+| 布局观察修复 | 两个适配器（Hero / 卡片）观察元素及祖先链 border-box；修复 padding/高度变化时 content-box 观察不到导致元素不重测的问题 | 实测 Hero padding 56→80：Hero/Card 重测、version 1→5、cacheInvalidations 1→3；回退恢复；一次布局变化两适配器分别提交（已知小开销） |
+| 缓存回归 | R-21（version 自增+像素更新）、R-26（滚动帧 `.get`=0、静止命中=2、useBlurCache=true）、R-31（solid 三帧红、gradient 后 solid 仍红）全部通过 | 未改缓存判定逻辑、未全局关闭缓存 |
+| 资源 / 构建 | Canvas 2（Stage + 旧底栏）；Stage Renderer 1；owners 3；Scene 元素 4；19/19 Program；卸载 GL 计数 44/44、38/38、40/40、2/2；空闲 rAF 0；构建成功（138 modules，JS 492.88 kB） | 与 S2-A 资源计数一致；未新增 FBO/纹理/Program/Buffer |
+| 未验证 | iOS Safari、真机触摸/滚动、真实设备 DPR/地址栏/软键盘/显存、低端 GPU、多玻璃同屏滚动成本 | 沿用 `[待真机验证]`；Stage 失败后 Registry 残留与部分注册失败清理缺口沿用既有记录 |
+| S2 状态 | S2-B 完成（Hero 渐变 + S2-A 卡片）；S2-C/其它卡片/Book/Mine/TabBar 未开始 | 等待人工审查与下一轮授权 |

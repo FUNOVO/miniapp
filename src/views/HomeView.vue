@@ -7,6 +7,7 @@ import { isSeatTaken, loadAllSeats, loadAnnouncements, loadMeta, loadMine, phase
 import { shouldPopup, suppressNotice, suppressedIds } from '../lib/notice'
 import { addDays, formatDayCN, minutesOf, todayISO } from '../lib/time'
 import { useGlassSceneCard } from '../liquid-glass/adapter/use-glass-scene-card.js'
+import { useGlassHeroBackground } from '../liquid-glass/adapter/use-glass-hero-background.js'
 
 const now = ref(Date.now())
 const noticeOpen = ref(false)
@@ -96,6 +97,14 @@ const nextReservation = computed(() => {
   return upcoming[0] || null
 })
 
+// S2-B: the hero's real CSS gradient background (linear 150deg + radial amber)
+// is drawn by the global WebGL scene. DOM keeps all hero text/buttons/CTA and
+// the ::after decoration; the CSS gradient is restored when the stage is
+// unavailable. Register the hero owner BEFORE the stats card so the Scene
+// order is: hero gradient surfaces -> stats card scene surface -> card glass.
+const heroRef = ref(null)
+useGlassHeroBackground(heroRef, { ownerId: 'home:hero:scene' })
+
 // S2-A: the "今日空闲座位 / 开放区域 / 天可预约" strip is the first real
 // business card whose visual surface is drawn by the global WebGL stage
 // (ownerId `home:quick-stats:*`). The DOM keeps the numbers/labels; the
@@ -109,6 +118,15 @@ useGlassSceneCard(quickStatsRef, {
   // --bg of the page shell (#f4f6f3) — the surface the glass refracts.
   backdropColor: [244 / 255, 246 / 255, 243 / 255, 1],
   backdropPadding: 8,
+  // The card overlaps the hero by 30px (margin-top: -30px). Above the hero
+  // bottom the real background is the hero gradient (already in the Scene);
+  // only below it should the flat page-colour backdrop be painted.
+  backdropTopBoundary: (viewport) => {
+    const hero = heroRef.value
+    if (!hero) return null
+    const r = hero.getBoundingClientRect()
+    return r.bottom + (window.scrollY || 0) - viewport.stageRect.top
+  },
 })
 </script>
 
@@ -116,7 +134,7 @@ useGlassSceneCard(quickStatsRef, {
   <div class="page home">
     <NoticeBar :items="store.announcements" />
 
-    <section class="hero">
+    <section ref="heroRef" class="hero">
       <div class="hero-top">
         <div class="brand">
           <AppIcon name="book" :size="17" />
@@ -244,6 +262,10 @@ useGlassSceneCard(quickStatsRef, {
 <style scoped>
 .hero {
   position: relative;
+  /* S2-B: keep the hero content + ::after ring in a stacking context above
+     the global Stage (z-index:1, earlier in DOM), while the CSS gradient
+     background is handed over to the WebGL scene when data-glass-scene=on. */
+  z-index: 1;
   padding: 22px 20px 56px;
   overflow: hidden;
   color: #f3faf7;
@@ -251,6 +273,10 @@ useGlassSceneCard(quickStatsRef, {
     radial-gradient(120% 90% at 88% 0%, rgba(226, 163, 60, 0.34), transparent 55%),
     linear-gradient(150deg, #119a8c 0%, #0f766e 46%, #0b5751 100%);
   border-radius: 0 0 30px 30px;
+}
+
+.hero[data-glass-scene='on'] {
+  background: transparent;
 }
 
 .hero::after {

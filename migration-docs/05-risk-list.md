@@ -612,3 +612,16 @@
 | G1 | P1 结束 | ① 底栏指示器弹簧收敛 ≤ 400 ms　② 3 个 tab 点击/滚动无冲突　③ DOM `backdrop-filter` 已移除　④ 边缘无暗环　⑤ 与 460px 容器对齐 ≤ 0.5px |
 | G2 | P2 结束 | ① 滚动中玻璃跟随无抖动　② 文字清晰度与 DOM 基线一致　③ 单页 `frameMs` ≤ 8 ms（中端机）　④ 显存 < 100 MB |
 | G3 | P3 结束 | ① 首屏可交互时间不劣于当前基线 +10%　② 无上下文丢失　③ 三个页面的视觉一致 |
+
+---
+
+## 第十七轮更新（S2-B Hero 渐变迁移，2026-12-15）
+
+> 仅追加当前状态，不修改历史结论。实现细节见 `18-s2-b-hero-background-migration.md`，证据见 `qa/s2-b-hero-background-tests.txt`。
+
+| 编号 | 当前状态 |
+|---|---|
+| R-21 / R-26 / R-31 | **回归通过**：S2-B 未改缓存判定机制；新增 gradient/cornerRadii 字段进入 S1-F 全配置签名（渐变参数变化 version 3→4，像素更新）；R-31 solid 路径三帧稳定且 gradient uniform 不污染 solid；R-26 滚动帧 `.get`=0、像素为新内容，静止帧命中正常；`useBlurCache` 保持 true |
+| R-24（F4-B 残余） | 首页 Hero 渐变已入 Scene（第 2 个真实表面）；玻璃采样到 Hero 渐变；DOM 文字/按钮/`::after` 保留上层不参与折射；其余表面/页面未迁移 |
+| R-27 / R-28 | 桌面/模拟 DPR2/3 与 resize 已复测通过；真机显存/地址栏/软键盘仍未验证 |
+| 新增 | Hero CSS 渐变由 S2-B 最小 vendor 补丁表达（linear/radial + ≤3 stops）；不支持 conic/repeating/任意多 stop；径向透明停止以同色 alpha=0 近似（抽样与 CSS 差 ≤1/255）；两适配器同一布局变化可能产生 2 次提交（已知小开销） |

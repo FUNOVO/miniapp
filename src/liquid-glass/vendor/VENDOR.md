@@ -44,6 +44,7 @@
 | S1-E | `renderer/index.ts`、`methods-elements.ts`、`methods-render-glass-backdrop.ts`、`methods-scroll.ts`、`methods-wallpaper.ts` | 见 §3.6（R-21：scene 模糊缓存条目带 scene 内容版本，内容变化即失效） | scene key `scene_<id>_<qRadius>_<k|g>` 不含内容版本，旧条目在滚动停止后会被重新命中 |
 | S1-F | `renderer/index.ts`、`methods-elements.ts`、`methods-dirty.ts`、`methods-animation.ts` | 见 §3.7（S1-F：场景签名改为整份配置规范化 + 运行期状态依赖表面） | S1-E 的签名只覆盖少数字段，`enterProgress`/`scroll`/`text.maxLines` 等未纳入 |
 | S2-A | `renderer/index.ts`、`methods-render.ts`、`methods-render-background.ts` | 见 §3.8（S2-A：可选透明画布 + 透明 Scene 清屏，用于全局 Stage 叠加在 DOM 页面之上） | 上游 context 固定 `alpha:false`，canvas 不透明；`render()` 无背景时早退，无法只绘制局部玻璃 |
+| S2-B | `renderer/types.ts`、`renderer/methods-uniforms.ts`、`renderer/methods-render-nonglass-plain-rect.ts`、`shaders/scene-fg.ts` | 见 §3.9（S2-B：`plain-rect` 可选 `gradient` 线性/径向渐变填充 + 可选逐角 `cornerRadii`；默认 solid 路径不变） | 上游 `plain-rect` 仅支持单色 `plainRect.color`，无法表达 Home Hero 的 `radial-gradient + linear-gradient(150deg)`；`setSdfUniforms` 仅写入统一 cornerRadius |
 
 ### 3.1 S2 补丁（M2：纹理注入）
 
@@ -221,6 +222,34 @@
 - **差异文件**：本轮相对上一提交的差异 → `vendor/VENDOR-PATCH-S2A.diff`（79 行）；
   当前 vendor 相对上游的**全量**差异（S2 / S8 / S1-B / S1-D / S1-E / S1-F / S2-A）
   → `vendor/VENDOR-DIFF-UPSTREAM.diff`（552 行）。
+
+### 3.9 S2-B 补丁（`plain-rect` 可选渐变填充 + 逐角圆角）
+
+> 用途：将 Home Hero 的 CSS 背景（`radial-gradient(...) + linear-gradient(150deg, ...)`）真实绘制进
+> 全局 Scene，使 S2-A 统计卡片的玻璃采样到 Hero 渐变；禁止使用 DOM 截图或外部图片上传。
+
+- **配置扩展（`types.ts`）**：
+  - `PlainRectGradientSpec { type: 'linear' | 'radial'; angleDeg?; center?: [x,y]; radius?: [x,y]; stops: PlainRectGradientStop[] }`
+    （`stops` 最多使用 3 个；`offset` 为 0..1）。
+  - `PlainRectSpec` 新增可选 `gradient?: PlainRectGradientSpec` 与 `cornerRadii?: [TL,TR,BR,BL]`；
+    `color` 仍为必填字段，渐变元素用于 fallback / 调试。
+- **Shader（`shaders/scene-fg.ts`）**：`PLAIN_RECT_FRAGMENT_SHADER` 新增 `uGradientMode`（0 solid / 1 linear / 2 radial）、
+  `uGradientDir/uGradientLength`（CSS 线性渐变角度与渐变线长度，top-left 坐标 y 向下）、
+  `uGradientCenter/uGradientRadius`（椭圆径向渐变相对元素 rect 的归一化位置/半径）、
+  3 个颜色停止（`uGradientColor0..2`）与 3 个 offset（`uGradientOffsets`）。
+  `uGradientMode=0` 时执行原有 `uColor` solid 路径；渐变路径中 `uColor.a` 承载 `enterProgress` 的 alpha 乘子。
+- **Renderer（`methods-render-nonglass-plain-rect.ts` / `methods-uniforms.ts`）**：
+  - `cacheUniforms()` 增加上述 plain-rect uniform location。
+  - 仅对非 toggle/slider 的 `plain-rect` 读取 `plainRect.gradient`；设置对应 uniform；无渐变时强制 `uGradientMode=0`（避免上一个元素的 uniform 残留）。
+  - `plainRect.cornerRadii` 存在时覆盖 `setSdfUniforms()` 写入的统一 `uCornerRadii`（用于 Hero 的 `0 0 30px 30px`）；此时使用解析 SDF（`useContinuousSdf=false`）。
+  - 渐变模式下 `uColor.a = enterA`；solid 模式保持 `uColor.a = color.a * enterA`。
+  - 颜色停止插值使用非预乘 RGBA；径向叠加层由调用方将透明停止写成同色 alpha=0，以避免深色边缘（与 CSS 预乘插值观感一致）。
+- **默认行为不变**：未提供 `gradient`/`cornerRadii` 的所有既有 `plain-rect`（底栏、卡片背景、toggle/slider 等）走完全相同的 solid 路径；
+  不修改任何其他 ElementKind、Shader、缓存 key、绘制顺序、`useBlurCache` 或动画参数。
+- **不新增公开方法**；新增配置字段自动进入 S1-F 的整份配置规范化场景签名（渐变参数变化会触发 `sceneContentVersion++`）。
+- **差异文件**：本轮相对上一提交的差异 → `vendor/VENDOR-PATCH-S2B.diff`（209 行）；
+  当前 vendor 相对上游的**全量**差异（S2 / S8 / S1-B / S1-D / S1-E / S1-F / S2-A / S2-B）
+  → `vendor/VENDOR-DIFF-UPSTREAM.diff`（753 行；含 `--strip-trailing-cr` 行尾归一化）。
 
 ## 4. 上游已知问题（来自 `worklog.md` 阅读结论）
 

@@ -40,8 +40,13 @@ export const nonGlassPlainRectMethods = {
     // catchers). They have no visual effect but would otherwise waste a
     // draw call and (with SRC_ALPHA blending) could interfere with the
     // scene. Alpha=0 → no contribution → skip.
-    const baseC = el.isToggleTrack ? null : el.plainRect.color
-    if (baseC && baseC[3] <= 0) {
+    const plainRect = el.plainRect
+    const rawGradient = !el.isToggleTrack && !el.isSliderFill ? plainRect?.gradient : null
+    const gradient = rawGradient && Array.isArray(rawGradient.stops) && rawGradient.stops.length >= 2
+      ? rawGradient
+      : null
+    const baseC = el.isToggleTrack ? null : plainRect.color
+    if (baseC && baseC[3] <= 0 && !gradient) {
       // SKIPPED path — record debug entry before returning.
       // curFbo !== bgOnlyFbo: skip recording the isolate-backdrop duplicate
       // draw (methods-render.ts line ~270 renders into bgOnlyFbo too); we
@@ -125,6 +130,65 @@ export const nonGlassPlainRectMethods = {
     }
     gl.useProgram(this.plainRectProgram)
     this.setSdfUniforms(this.uPr, this.aPosLocPr, fillRect, el.cornerRadius)
+    // [LOCAL PATCH S2B — see vendor/VENDOR.md §3.9] Optional per-corner radii
+    // (e.g. hero background: square top corners, 30px bottom corners).
+    if (Array.isArray(plainRect.cornerRadii) && plainRect.cornerRadii.length === 4) {
+      const cr = plainRect.cornerRadii
+      gl.uniform4f(
+        this.uPr['uCornerRadii'],
+        Number(cr[0]) * this.dpr,
+        Number(cr[1]) * this.dpr,
+        Number(cr[2]) * this.dpr,
+        Number(cr[3]) * this.dpr,
+      )
+    }
+    // [LOCAL PATCH S2B — see vendor/VENDOR.md §3.9] Optional gradient fill.
+    // When gradient is absent, mode 0 reproduces the upstream solid path.
+    if (gradient) {
+      const stops = gradient.stops.slice(0, 3)
+      const s0 = stops[0]
+      const s1 = stops[1]
+      const s2 = stops[2] || s1
+      const o0 = Number(s0.offset) || 0
+      const o1 = Number(s1.offset) || 0
+      const o2 = stops[2] ? Number(s2.offset) || 0 : o1 + 1
+      const c0 = s0.color || [0, 0, 0, 1]
+      const c1 = s1.color || [0, 0, 0, 1]
+      const c2 = s2.color || [0, 0, 0, 1]
+      if (gradient.type === 'linear') {
+        const rad = ((Number(gradient.angleDeg) || 180) * Math.PI) / 180
+        const sin = Math.sin(rad)
+        const cos = Math.cos(rad)
+        const lineLenCss = Math.abs(fillRect.w * sin) + Math.abs(fillRect.h * cos)
+        gl.uniform1f(this.uPr['uGradientMode'], 1.0)
+        gl.uniform2f(this.uPr['uGradientDir'], sin, -cos)
+        gl.uniform1f(this.uPr['uGradientLength'], Math.max(1e-4, lineLenCss * this.dpr))
+        gl.uniform2f(this.uPr['uGradientCenter'], 0, 0)
+        gl.uniform2f(this.uPr['uGradientRadius'], 1, 1)
+      } else {
+        const center = gradient.center || [0.5, 0.5]
+        const radius = gradient.radius || [1, 1]
+        gl.uniform1f(this.uPr['uGradientMode'], 2.0)
+        gl.uniform2f(this.uPr['uGradientDir'], 0, -1)
+        gl.uniform1f(this.uPr['uGradientLength'], 1)
+        gl.uniform2f(
+          this.uPr['uGradientCenter'],
+          Number(center[0]) * fillRect.w * this.dpr,
+          Number(center[1]) * fillRect.h * this.dpr,
+        )
+        gl.uniform2f(
+          this.uPr['uGradientRadius'],
+          Math.max(1e-4, Number(radius[0]) * fillRect.w * this.dpr),
+          Math.max(1e-4, Number(radius[1]) * fillRect.h * this.dpr),
+        )
+      }
+      gl.uniform4f(this.uPr['uGradientColor0'], c0[0], c0[1], c0[2], c0[3])
+      gl.uniform4f(this.uPr['uGradientColor1'], c1[0], c1[1], c1[2], c1[3])
+      gl.uniform4f(this.uPr['uGradientColor2'], c2[0], c2[1], c2[2], c2[3])
+      gl.uniform3f(this.uPr['uGradientOffsets'], o0, o1, o2)
+    } else {
+      gl.uniform1f(this.uPr['uGradientMode'], 0.0)
+    }
     // glBlendFuncSeparate: correct SrcOver on the alpha channel (ONE instead
     // of SRC_ALPHA) so the scene FBO's alpha stays 1.0 when translucent
     // plain-rects (scrims, tracks, fills) composite onto it. Without this,
@@ -141,7 +205,13 @@ export const nonGlassPlainRectMethods = {
         : Math.max(0, Math.min(1, el.enterProgress!))
       return easeIn(sp)
     })() : 1
-    gl.uniform4f(this.uPr['uColor'], c[0], c[1], c[2], c[3] * enterA)
+    if (gradient) {
+      // Gradient path: uColor.a carries the enterProgress alpha multiplier
+      // (the shader multiplies the selected stop's alpha by it).
+      gl.uniform4f(this.uPr['uColor'], c[0], c[1], c[2], enterA)
+    } else {
+      gl.uniform4f(this.uPr['uColor'], c[0], c[1], c[2], c[3] * enterA)
+    }
     gl.uniform1f(this.uPr['uCornerStyle'], this.cornerStyle)
     // Continuous-curvature mask for capsule plain-rects (toggle tracks,
     // slider tracks, toggle/slider cards, etc.).

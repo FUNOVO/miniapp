@@ -32,6 +32,8 @@
 > **第十五轮更新（2026-12-14）**：按审查意见补齐场景签名覆盖范围（**S1-F**）：非玻璃表面签名改为整份配置的规范化序列化，并新增“表面脏标记”“驱动表面的 toggle 组动画”两条运行期通道；19 个字段用例逐项验证，R-26 与静止命中回归通过。实现记录见 `16-scene-signature-coverage.md`，补丁 `vendor/VENDOR-PATCH-S1F.diff`，登记于 `vendor/VENDOR.md` §3.7。**S2 前置门禁维持通过；S2 本身仍未开始**，下一轮授权后即可开始页面背景/卡片/面板迁移。
 >
 > **第十六轮更新（2026-12-14）**：**S2-A 完成** —— 首页 `.quick-stats.card`（今日空闲座位 / 开放区域 / 天可预约）的视觉表面改由全局 Stage 绘制：两个 owner（`home:quick-stats:scene` layer=scene 背景表面、`home:quick-stats:glass` layer=page-glass 玻璃体），玻璃 `independentBackdrop:false` 采样 renderer 内部 Scene FBO；DOM 保留文字并位于画布之上；Stage 画布改为透明（`alpha:true`）只绘制玻璃区域。新增 vendor 最小补丁 S2-A（`VENDOR.md` §3.8 / `VENDOR-PATCH-S2A.diff`）。实现记录见 `17-s2-a-home-card-migration.md`，验收与截图见 `qa/s2-a-home-card-tests.txt`、`qa/s2-a-home-*.png`。**S2-B（其它表面/卡片）本轮未开始**，等待下一轮授权。
+>
+> **第十七轮更新（2026-12-15）**：**S2-B 完成** —— 首页 Hero 的真实 CSS 渐变背景（`radial-gradient(120% 90% at 88% 0%, rgba(226,163,60,.34), transparent 55%)` + `linear-gradient(150deg, #119a8c 0%, #0f766e 46%, #0b5751 100%)`）迁入全局 WebGL Scene：新增 owner `home:hero:scene`（layer=scene，2 个 `plain-rect`：linear 底层 + radial 叠加层）；S2-A 卡片保留，卡片 backdrop 顶部裁剪到 Hero 底部、Scene 顺序为 Hero 渐变 → 卡片场景表面 → 卡片玻璃；玻璃通过内部 Scene FBO 采样 Hero 渐变。新增 vendor 最小补丁 S2-B（`VENDOR.md` §3.9 / `VENDOR-PATCH-S2B.diff`：`plain-rect` 可选 linear/radial `gradient` 与逐角 `cornerRadii`，默认 solid 行为不变）；实现记录与验收见 `18-s2-b-hero-background-migration.md`、`qa/s2-b-hero-background-tests.txt`、`qa/s2-b-hero-*.png`。**S2-C 及其它页面/卡片/TabBar 本轮未开始**。
 
 ---
 

@@ -108,7 +108,9 @@ export const uniformMethods = {
     ]
     for (const n of isNames) this.uIs[n] = gl.getUniformLocation(this.innerShadowMaskCompositeProgram, n)
     const prNames = ['uCanvasSize', 'uOffset', 'uSize', 'uCornerRadii', 'uColor', 'uCornerStyle',
-      'uUseContinuousSdf', 'uContinuousSdf', 'uContinuousSdfTexSize', 'uContinuousSdfElementSize']
+      'uUseContinuousSdf', 'uContinuousSdf', 'uContinuousSdfTexSize', 'uContinuousSdfElementSize',
+      'uGradientMode', 'uGradientDir', 'uGradientLength', 'uGradientCenter', 'uGradientRadius',
+      'uGradientColor0', 'uGradientColor1', 'uGradientColor2', 'uGradientOffsets']
     for (const n of prNames) this.uPr[n] = gl.getUniformLocation(this.plainRectProgram, n)
     const pbNames = [
       'uBackdrop', 'uCanvasSize', 'uWallpaperSize', 'uOffset', 'uSize',

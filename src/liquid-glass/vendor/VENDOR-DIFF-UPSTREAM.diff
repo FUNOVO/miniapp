@@ -55,7 +55,7 @@
 @@ -945,8 +979,23 @@
    /** The pressed scale for bottom tabs indicator (78f/56f in Kotlin). */
    static readonly TAB_PRESSED_SCALE = 78 / 56
-
+ 
 -  constructor(canvas: HTMLCanvasElement) {
 +  /** [LOCAL PATCH S2A — see vendor/VENDOR.md §3.8] True when the renderer was
 +   *  created with a TRANSPARENT canvas (alpha:true). In that mode the scene FBO
@@ -90,128 +90,57 @@
        antialias: false,
        preserveDrawingBuffer: false,
        powerPreference: 'low-power',
---- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render.ts	2026-12-14 21:10:05.272134800 +0800
-@@ -39,7 +39,16 @@
-     // this on every cache miss; when it exceeds the budget, further misses
-     // fall back to didBlur=false (deferred to a later frame).
-     this._blurCacheMissesThisFrame = 0
--    if (this.allDirty || this.scrollY !== this.lastRenderedScrollY) {
-+    // [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] Frame-level scroll
-+    // decision. Computed ONCE per frame and shared by every element:
-+    // previously resolveBackdropTex compared scrollY against
-+    // _lastBlurCacheScrollY per element and updated it immediately, so the
-+    // first scene glass consumed the "scrolling" state and every following
-+    // glass of the SAME frame hit a stale scene cache (R-26).
-+    const sceneScrollChangedThisFrame = this.scrollY !== this.lastRenderedScrollY
-+    this.sceneScrollChangedThisFrame = sceneScrollChangedThisFrame
-+    this._lastBlurCacheScrollY = this.scrollY
-+    if (this.allDirty || sceneScrollChangedThisFrame) {
-       this.dirtyRectsThisFrame.push({
-         x: 0, y: 0, w: this.cssWidth, h: this.cssHeight,
-         source: this.allDirty ? 'all_dirty' : 'scroll',
-@@ -75,7 +84,7 @@
-     this.debugPefPasses.length = 0
-     this.debugPlainRects.length = 0
-
--    if (!this.wallpaperReady && !this.backgroundColor) {
-+    if (!this.wallpaperReady && !this.backgroundColor && !this.transparentCanvas) {
-       this.perfMonitor.frameEnd()
-       return
-     }
---- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render-glass-backdrop.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-glass-backdrop.ts	2026-12-14 20:41:24.710410900 +0800
-@@ -416,8 +416,15 @@
-     // with scroll. Instead of keying by scrollY (creates one entry per pixel),
-     // we DON'T cache scene blur when scrolling. Only cache when scrollY
-     // hasn't changed since last frame (static scene).
--    const isScrolling = this.scrollY !== this._lastBlurCacheScrollY
--    this._lastBlurCacheScrollY = this.scrollY
-+    // [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] Read-only frame-level
-+    // decision. The flag is computed once per frame in render() and the
-+    // per-element update of _lastBlurCacheScrollY is gone, so every scene
-+    // glass of a frame sees the SAME value (fixes R-26: the second glass
-+    // used to hit a stale scene cache within the same frame).
-+    // The fallback keeps the check correct when resolveBackdropTex is called
-+    // outside a render() frame (debug paths).
-+    const isScrolling =
-+      this.sceneScrollChangedThisFrame || this.scrollY !== this._lastBlurCacheScrollY
-     // Cache key: CSS px radius (NOT × dpr) quantized to 0.1 — same convention
-     // as the independent (wallpaper) path. dpr only affects the blur texture's
-     // pixel resolution, not the visual blur strength, so the same CSS radius
-@@ -431,7 +438,16 @@
-     let blurred: WebGLTexture
-     let cacheHit = false
-     if (sceneCacheKey) {
--      const entry = this.backdropBlurCache.get(sceneCacheKey)
-+      const cached = this.backdropBlurCache.get(sceneCacheKey)
-+      // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene cache entry is
-+      // only reusable while the scene CONTENT is unchanged. Entries record the
-+      // sceneContentVersion they were built from; if a surface element or the
-+      // background changed since, the entry is stale and is treated as a MISS
-+      // (the fresh blur overwrites the same key). Without this, glass kept
-+      // sampling the pre-change scene — including after a scroll stopped
-+      // (the scroll only bypassed the cache, it did not invalidate it).
-+      const entry =
-+        cached && cached.sceneVersion === this.sceneContentVersion ? cached : undefined
-       if (entry) {
-         blurred = entry.tex
-         cacheHit = true
-@@ -532,6 +548,9 @@
-           w: blurW,
-           h: blurH,
-           blurType: this.lastBlurStats?.type ?? 'gauss',
-+          // [LOCAL PATCH R21] Remember which scene content this entry was
-+          // built from, so a later scene change invalidates it.
-+          sceneVersion: this.sceneContentVersion,
-         })
-         this.evictBackdropBlurCacheIfNeeded()
-         blurred = cacheFbo.tex
---- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render-background.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-background.ts	2026-12-14 21:10:05.269251100 +0800
-@@ -54,10 +54,36 @@
-    *  (never composited with elements) — used by the blur cache. */
-   renderBackground(this: LiquidGlassRenderer) {
-     const gl = this.gl
-+    if (this.transparentCanvas) {
-+      // [LOCAL PATCH S2A — see vendor/VENDOR.md §3.8] Transparent stage mode:
-+      // clear the scene FBO to (0,0,0,0) instead of painting a wallpaper /
-+      // solid background. The canvas then stays transparent wherever nothing
-+      // was drawn, so a global stage can overlay a DOM page without hiding it.
-+      // A fullscreen wallpaper must NOT be used in this mode (it would make
-+      // the canvas opaque again).
-+      this.bindFBO(this.fboA)
-+      gl.disable(gl.SCISSOR_TEST)
-+      gl.clearColor(0, 0, 0, 0)
-+      gl.clear(gl.COLOR_BUFFER_BIT)
-+      return
-+    }
-     this.bindFBO(this.fboA)
-     gl.disable(gl.BLEND)
-     if (this.backgroundColor) {
-       const [r, g, b] = this.backgroundColor
-+      // [LOCAL PATCH R31 — see vendor/VENDOR.md §3.5] Avoid a WebGL
-+      // framebuffer/texture feedback loop. The previous frame's final blit
-+      // (drawCopy(curTex)) leaves the scene texture (fboATex) bound on
-+      // texture unit 0, and fboA's colour attachment IS that texture.
-+      // Any program with an active sampler on unit 0 (e.g. the plain-rect
-+      // program's uContinuousSdf, which defaults to unit 0) would then hit
-+      // a feedback loop, and WebGL silently DROPS such a draw — which made
-+      // non-glass scene elements disappear after the first frame whenever a
-+      // solid background colour was used. The wallpaper branch below already
-+      // rebinds unit 0 (to the wallpaper texture), so the solid-fill branch
-+      // must clear it too.
-+      gl.activeTexture(gl.TEXTURE0)
-+      gl.bindTexture(gl.TEXTURE_2D, null)
-       this.drawSolidFill(r, g, b, 1)
-     } else {
-       gl.useProgram(this.wallpaperProgram)
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-animation.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-animation.ts	2026-12-14 20:52:25.663110500 +0800
+@@ -317,6 +317,12 @@
+         // markGroupDirty resolves groupId → element ids so only the affected
+         // group's elements are marked — unrelated independent caches stay valid.
+         if (groupDirty) this.markGroupDirty(groupId)
++        // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene surface bound
++        // to this group (toggle track / slider fill / tab content) re-renders
++        // with the group's animated value, so the scene CONTENT changed even
++        // though no element config changed. Bump the scene content version so
++        // scene blur cache entries are not reused for a stale frame.
++        if (groupDirty && this.surfaceGroupIds.has(groupId)) this.sceneContentVersion++
+       }
+ 
+       // --- Scroll inertia (no spring rebound) ---
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-dirty.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-dirty.ts	2026-12-14 20:52:25.582088900 +0800
+@@ -47,6 +47,13 @@
+ 
+ export const dirtyTrackingMethods = {
+   markElementDirty(this: LiquidGlassRenderer, id: string) {
++    // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene SURFACE element
++    // that is marked dirty has changed visually even though its config did
++    // not (press tint, animated fill, re-rasterized text) → the scene CONTENT
++    // changed and scene blur cache entries must not be reused. Glass elements
++    // are excluded on purpose: a moving indicator must not invalidate the
++    // scene cache.
++    if (this.surfaceIds.has(id)) this.sceneContentVersion++
+     this.dirtyElementIds.add(id)
+     // Invalidate this element's cached elFbo so the render loop re-rasterizes
+     // it instead of compositing a stale texture. We only flip the valid flag,
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-dispose.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-dispose.ts	2026-12-14 16:59:27.247004400 +0800
+@@ -152,5 +152,11 @@
+     gl.deleteProgram(this.elFboCompositeProgram)
+     gl.deleteProgram(this.elFboCropProgram)
+     gl.deleteBuffer(this.quadBuffer)
++    // [LOCAL PATCH S8 — see vendor/VENDOR.md §3.2] dummyTex (the 1×1
++    // transparent texture created in the constructor at index.ts:1038) was
++    // never deleted here, leaking one texture per disposed renderer.
++    // Measured in P0 (create/delete counters): textures 23/22 before this fix.
++    if (this.dummyTex) gl.deleteTexture(this.dummyTex)
++    this.dummyTex = null
+   },
+ } as const
 --- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-elements.ts	2026-10-09 00:24:53.000000000 +0800
 +++ server/miniapp/src/liquid-glass/vendor/renderer/methods-elements.ts	2026-12-14 20:52:20.012016100 +0800
 @@ -61,6 +61,61 @@
    ])
  }
-
+ 
 +/**
 + * [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] Element fields that never
 + * influence the drawn pixels of a scene surface: `hitRect` is only the touch
@@ -319,6 +248,221 @@
      // Mark new buttons as needing rasterization.
      for (const id of nextIds) if (!prevIds.has(id)) this.fgDirtyIds.add(id)
      // Mark buttons whose label/rect/color/icon changed as needing rasterization.
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render-background.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-background.ts	2026-12-14 21:10:05.269251100 +0800
+@@ -54,10 +54,36 @@
+    *  (never composited with elements) — used by the blur cache. */
+   renderBackground(this: LiquidGlassRenderer) {
+     const gl = this.gl
++    if (this.transparentCanvas) {
++      // [LOCAL PATCH S2A — see vendor/VENDOR.md §3.8] Transparent stage mode:
++      // clear the scene FBO to (0,0,0,0) instead of painting a wallpaper /
++      // solid background. The canvas then stays transparent wherever nothing
++      // was drawn, so a global stage can overlay a DOM page without hiding it.
++      // A fullscreen wallpaper must NOT be used in this mode (it would make
++      // the canvas opaque again).
++      this.bindFBO(this.fboA)
++      gl.disable(gl.SCISSOR_TEST)
++      gl.clearColor(0, 0, 0, 0)
++      gl.clear(gl.COLOR_BUFFER_BIT)
++      return
++    }
+     this.bindFBO(this.fboA)
+     gl.disable(gl.BLEND)
+     if (this.backgroundColor) {
+       const [r, g, b] = this.backgroundColor
++      // [LOCAL PATCH R31 — see vendor/VENDOR.md §3.5] Avoid a WebGL
++      // framebuffer/texture feedback loop. The previous frame's final blit
++      // (drawCopy(curTex)) leaves the scene texture (fboATex) bound on
++      // texture unit 0, and fboA's colour attachment IS that texture.
++      // Any program with an active sampler on unit 0 (e.g. the plain-rect
++      // program's uContinuousSdf, which defaults to unit 0) would then hit
++      // a feedback loop, and WebGL silently DROPS such a draw — which made
++      // non-glass scene elements disappear after the first frame whenever a
++      // solid background colour was used. The wallpaper branch below already
++      // rebinds unit 0 (to the wallpaper texture), so the solid-fill branch
++      // must clear it too.
++      gl.activeTexture(gl.TEXTURE0)
++      gl.bindTexture(gl.TEXTURE_2D, null)
+       this.drawSolidFill(r, g, b, 1)
+     } else {
+       gl.useProgram(this.wallpaperProgram)
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render-glass-backdrop.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-glass-backdrop.ts	2026-12-14 20:41:24.710410900 +0800
+@@ -416,8 +416,15 @@
+     // with scroll. Instead of keying by scrollY (creates one entry per pixel),
+     // we DON'T cache scene blur when scrolling. Only cache when scrollY
+     // hasn't changed since last frame (static scene).
+-    const isScrolling = this.scrollY !== this._lastBlurCacheScrollY
+-    this._lastBlurCacheScrollY = this.scrollY
++    // [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] Read-only frame-level
++    // decision. The flag is computed once per frame in render() and the
++    // per-element update of _lastBlurCacheScrollY is gone, so every scene
++    // glass of a frame sees the SAME value (fixes R-26: the second glass
++    // used to hit a stale scene cache within the same frame).
++    // The fallback keeps the check correct when resolveBackdropTex is called
++    // outside a render() frame (debug paths).
++    const isScrolling =
++      this.sceneScrollChangedThisFrame || this.scrollY !== this._lastBlurCacheScrollY
+     // Cache key: CSS px radius (NOT × dpr) quantized to 0.1 — same convention
+     // as the independent (wallpaper) path. dpr only affects the blur texture's
+     // pixel resolution, not the visual blur strength, so the same CSS radius
+@@ -431,7 +438,16 @@
+     let blurred: WebGLTexture
+     let cacheHit = false
+     if (sceneCacheKey) {
+-      const entry = this.backdropBlurCache.get(sceneCacheKey)
++      const cached = this.backdropBlurCache.get(sceneCacheKey)
++      // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene cache entry is
++      // only reusable while the scene CONTENT is unchanged. Entries record the
++      // sceneContentVersion they were built from; if a surface element or the
++      // background changed since, the entry is stale and is treated as a MISS
++      // (the fresh blur overwrites the same key). Without this, glass kept
++      // sampling the pre-change scene — including after a scroll stopped
++      // (the scroll only bypassed the cache, it did not invalidate it).
++      const entry =
++        cached && cached.sceneVersion === this.sceneContentVersion ? cached : undefined
+       if (entry) {
+         blurred = entry.tex
+         cacheHit = true
+@@ -532,6 +548,9 @@
+           w: blurW,
+           h: blurH,
+           blurType: this.lastBlurStats?.type ?? 'gauss',
++          // [LOCAL PATCH R21] Remember which scene content this entry was
++          // built from, so a later scene change invalidates it.
++          sceneVersion: this.sceneContentVersion,
+         })
+         this.evictBackdropBlurCacheIfNeeded()
+         blurred = cacheFbo.tex
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render-nonglass-plain-rect.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-nonglass-plain-rect.ts	2026-12-15 16:37:36.484336700 +0800
+@@ -40,8 +40,13 @@
+     // catchers). They have no visual effect but would otherwise waste a
+     // draw call and (with SRC_ALPHA blending) could interfere with the
+     // scene. Alpha=0 → no contribution → skip.
+-    const baseC = el.isToggleTrack ? null : el.plainRect.color
+-    if (baseC && baseC[3] <= 0) {
++    const plainRect = el.plainRect
++    const rawGradient = !el.isToggleTrack && !el.isSliderFill ? plainRect?.gradient : null
++    const gradient = rawGradient && Array.isArray(rawGradient.stops) && rawGradient.stops.length >= 2
++      ? rawGradient
++      : null
++    const baseC = el.isToggleTrack ? null : plainRect.color
++    if (baseC && baseC[3] <= 0 && !gradient) {
+       // SKIPPED path — record debug entry before returning.
+       // curFbo !== bgOnlyFbo: skip recording the isolate-backdrop duplicate
+       // draw (methods-render.ts line ~270 renders into bgOnlyFbo too); we
+@@ -125,6 +130,65 @@
+     }
+     gl.useProgram(this.plainRectProgram)
+     this.setSdfUniforms(this.uPr, this.aPosLocPr, fillRect, el.cornerRadius)
++    // [LOCAL PATCH S2B — see vendor/VENDOR.md §3.9] Optional per-corner radii
++    // (e.g. hero background: square top corners, 30px bottom corners).
++    if (Array.isArray(plainRect.cornerRadii) && plainRect.cornerRadii.length === 4) {
++      const cr = plainRect.cornerRadii
++      gl.uniform4f(
++        this.uPr['uCornerRadii'],
++        Number(cr[0]) * this.dpr,
++        Number(cr[1]) * this.dpr,
++        Number(cr[2]) * this.dpr,
++        Number(cr[3]) * this.dpr,
++      )
++    }
++    // [LOCAL PATCH S2B — see vendor/VENDOR.md §3.9] Optional gradient fill.
++    // When gradient is absent, mode 0 reproduces the upstream solid path.
++    if (gradient) {
++      const stops = gradient.stops.slice(0, 3)
++      const s0 = stops[0]
++      const s1 = stops[1]
++      const s2 = stops[2] || s1
++      const o0 = Number(s0.offset) || 0
++      const o1 = Number(s1.offset) || 0
++      const o2 = stops[2] ? Number(s2.offset) || 0 : o1 + 1
++      const c0 = s0.color || [0, 0, 0, 1]
++      const c1 = s1.color || [0, 0, 0, 1]
++      const c2 = s2.color || [0, 0, 0, 1]
++      if (gradient.type === 'linear') {
++        const rad = ((Number(gradient.angleDeg) || 180) * Math.PI) / 180
++        const sin = Math.sin(rad)
++        const cos = Math.cos(rad)
++        const lineLenCss = Math.abs(fillRect.w * sin) + Math.abs(fillRect.h * cos)
++        gl.uniform1f(this.uPr['uGradientMode'], 1.0)
++        gl.uniform2f(this.uPr['uGradientDir'], sin, -cos)
++        gl.uniform1f(this.uPr['uGradientLength'], Math.max(1e-4, lineLenCss * this.dpr))
++        gl.uniform2f(this.uPr['uGradientCenter'], 0, 0)
++        gl.uniform2f(this.uPr['uGradientRadius'], 1, 1)
++      } else {
++        const center = gradient.center || [0.5, 0.5]
++        const radius = gradient.radius || [1, 1]
++        gl.uniform1f(this.uPr['uGradientMode'], 2.0)
++        gl.uniform2f(this.uPr['uGradientDir'], 0, -1)
++        gl.uniform1f(this.uPr['uGradientLength'], 1)
++        gl.uniform2f(
++          this.uPr['uGradientCenter'],
++          Number(center[0]) * fillRect.w * this.dpr,
++          Number(center[1]) * fillRect.h * this.dpr,
++        )
++        gl.uniform2f(
++          this.uPr['uGradientRadius'],
++          Math.max(1e-4, Number(radius[0]) * fillRect.w * this.dpr),
++          Math.max(1e-4, Number(radius[1]) * fillRect.h * this.dpr),
++        )
++      }
++      gl.uniform4f(this.uPr['uGradientColor0'], c0[0], c0[1], c0[2], c0[3])
++      gl.uniform4f(this.uPr['uGradientColor1'], c1[0], c1[1], c1[2], c1[3])
++      gl.uniform4f(this.uPr['uGradientColor2'], c2[0], c2[1], c2[2], c2[3])
++      gl.uniform3f(this.uPr['uGradientOffsets'], o0, o1, o2)
++    } else {
++      gl.uniform1f(this.uPr['uGradientMode'], 0.0)
++    }
+     // glBlendFuncSeparate: correct SrcOver on the alpha channel (ONE instead
+     // of SRC_ALPHA) so the scene FBO's alpha stays 1.0 when translucent
+     // plain-rects (scrims, tracks, fills) composite onto it. Without this,
+@@ -141,7 +205,13 @@
+         : Math.max(0, Math.min(1, el.enterProgress!))
+       return easeIn(sp)
+     })() : 1
+-    gl.uniform4f(this.uPr['uColor'], c[0], c[1], c[2], c[3] * enterA)
++    if (gradient) {
++      // Gradient path: uColor.a carries the enterProgress alpha multiplier
++      // (the shader multiplies the selected stop's alpha by it).
++      gl.uniform4f(this.uPr['uColor'], c[0], c[1], c[2], enterA)
++    } else {
++      gl.uniform4f(this.uPr['uColor'], c[0], c[1], c[2], c[3] * enterA)
++    }
+     gl.uniform1f(this.uPr['uCornerStyle'], this.cornerStyle)
+     // Continuous-curvature mask for capsule plain-rects (toggle tracks,
+     // slider tracks, toggle/slider cards, etc.).
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render.ts	2026-12-14 21:10:05.272134800 +0800
+@@ -39,7 +39,16 @@
+     // this on every cache miss; when it exceeds the budget, further misses
+     // fall back to didBlur=false (deferred to a later frame).
+     this._blurCacheMissesThisFrame = 0
+-    if (this.allDirty || this.scrollY !== this.lastRenderedScrollY) {
++    // [LOCAL PATCH R26 — see vendor/VENDOR.md §3.4] Frame-level scroll
++    // decision. Computed ONCE per frame and shared by every element:
++    // previously resolveBackdropTex compared scrollY against
++    // _lastBlurCacheScrollY per element and updated it immediately, so the
++    // first scene glass consumed the "scrolling" state and every following
++    // glass of the SAME frame hit a stale scene cache (R-26).
++    const sceneScrollChangedThisFrame = this.scrollY !== this.lastRenderedScrollY
++    this.sceneScrollChangedThisFrame = sceneScrollChangedThisFrame
++    this._lastBlurCacheScrollY = this.scrollY
++    if (this.allDirty || sceneScrollChangedThisFrame) {
+       this.dirtyRectsThisFrame.push({
+         x: 0, y: 0, w: this.cssWidth, h: this.cssHeight,
+         source: this.allDirty ? 'all_dirty' : 'scroll',
+@@ -75,7 +84,7 @@
+     this.debugPefPasses.length = 0
+     this.debugPlainRects.length = 0
+ 
+-    if (!this.wallpaperReady && !this.backgroundColor) {
++    if (!this.wallpaperReady && !this.backgroundColor && !this.transparentCanvas) {
+       this.perfMonitor.frameEnd()
+       return
+     }
 --- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-scroll.ts	2026-10-09 00:24:53.000000000 +0800
 +++ server/miniapp/src/liquid-glass/vendor/renderer/methods-scroll.ts	2026-12-14 20:41:30.562863200 +0800
 @@ -103,6 +103,11 @@
@@ -333,6 +477,47 @@
      // Background change flips independent backdrop on/off (independent only
      // applies on wallpaper pages), so every glass element's sampling changes.
      this.markAllDirty()
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-toggle.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-toggle.ts	2026-12-14 19:14:11.817960600 +0800
+@@ -27,6 +27,11 @@
+     setSliderDragPosition(groupId: string, fraction: number): void
+     getToggleFraction(groupId: string): number
+     getToggleTarget(groupId: string): number
++    /** [LOCAL PATCH S1B — see vendor/VENDOR.md §3.3] Remove one toggle group's
++     *  dynamic state (keyed by groupId). Returns true iff the group existed.
++     *  Scope: ONLY toggleStates.delete(groupId). Other groups, elements,
++     *  buttonStates, caches, GL resources and animation params are untouched. */
++    removeToggleGroup(groupId: string): boolean
+   }
+ }
+ 
+@@ -281,4 +286,13 @@
+   getToggleTarget(this: LiquidGlassRenderer, groupId: string): number {
+     return this.toggleStates.get(groupId)?.targetFraction ?? 0
+   },
++
++  /** [LOCAL PATCH S1B — see vendor/VENDOR.md §3.3] Remove a single toggle
++   *  group's dynamic state. Idempotent: returns false when groupId is absent.
++   *  Does not touch any other group, element state, cache or scheduler state;
++   *  a later ensureToggleState(groupId, initialFraction) recreates the group
++   *  from scratch (preserving first-frame landing semantics). */
++  removeToggleGroup(this: LiquidGlassRenderer, groupId: string): boolean {
++    return this.toggleStates.delete(groupId)
++  },
+ }
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-uniforms.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-uniforms.ts	2026-12-15 16:37:28.127370600 +0800
+@@ -108,7 +108,9 @@
+     ]
+     for (const n of isNames) this.uIs[n] = gl.getUniformLocation(this.innerShadowMaskCompositeProgram, n)
+     const prNames = ['uCanvasSize', 'uOffset', 'uSize', 'uCornerRadii', 'uColor', 'uCornerStyle',
+-      'uUseContinuousSdf', 'uContinuousSdf', 'uContinuousSdfTexSize', 'uContinuousSdfElementSize']
++      'uUseContinuousSdf', 'uContinuousSdf', 'uContinuousSdfTexSize', 'uContinuousSdfElementSize',
++      'uGradientMode', 'uGradientDir', 'uGradientLength', 'uGradientCenter', 'uGradientRadius',
++      'uGradientColor0', 'uGradientColor1', 'uGradientColor2', 'uGradientOffsets']
+     for (const n of prNames) this.uPr[n] = gl.getUniformLocation(this.plainRectProgram, n)
+     const pbNames = [
+       'uBackdrop', 'uCanvasSize', 'uWallpaperSize', 'uOffset', 'uSize',
 --- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-wallpaper.ts	2026-10-09 00:24:53.000000000 +0800
 +++ server/miniapp/src/liquid-glass/vendor/renderer/methods-wallpaper.ts	2026-12-14 20:41:40.790567500 +0800
 @@ -4,6 +4,13 @@
@@ -352,7 +537,7 @@
 @@ -24,6 +31,59 @@
    }
  }
-
+ 
 +/** [LOCAL PATCH S2] Shared wallpaper upload: uploads `source` as the wallpaper
 + *  texture and updates ALL related renderer state (texture, size, ready flag,
 + *  blur cache, version, dirty flags) and requests a redraw. Both
@@ -475,78 +660,94 @@
 -    this.requestRender()
 +    uploadWallpaper(this, source, rw, rh)
    },
-
+ 
    /** Load the SDF texture (clock_sdf) for LockScreen glass. */
---- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-dispose.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/methods-dispose.ts	2026-12-14 16:59:27.247004400 +0800
-@@ -152,5 +152,11 @@
-     gl.deleteProgram(this.elFboCompositeProgram)
-     gl.deleteProgram(this.elFboCropProgram)
-     gl.deleteBuffer(this.quadBuffer)
-+    // [LOCAL PATCH S8 — see vendor/VENDOR.md §3.2] dummyTex (the 1×1
-+    // transparent texture created in the constructor at index.ts:1038) was
-+    // never deleted here, leaking one texture per disposed renderer.
-+    // Measured in P0 (create/delete counters): textures 23/22 before this fix.
-+    if (this.dummyTex) gl.deleteTexture(this.dummyTex)
-+    this.dummyTex = null
-   },
- } as const
---- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-toggle.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/methods-toggle.ts	2026-12-14 19:14:11.817960600 +0800
-@@ -27,6 +27,11 @@
-     setSliderDragPosition(groupId: string, fraction: number): void
-     getToggleFraction(groupId: string): number
-     getToggleTarget(groupId: string): number
-+    /** [LOCAL PATCH S1B — see vendor/VENDOR.md §3.3] Remove one toggle group's
-+     *  dynamic state (keyed by groupId). Returns true iff the group existed.
-+     *  Scope: ONLY toggleStates.delete(groupId). Other groups, elements,
-+     *  buttonStates, caches, GL resources and animation params are untouched. */
-+    removeToggleGroup(groupId: string): boolean
-   }
- }
-
-@@ -281,4 +286,13 @@
-   getToggleTarget(this: LiquidGlassRenderer, groupId: string): number {
-     return this.toggleStates.get(groupId)?.targetFraction ?? 0
-   },
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/types.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/renderer/types.ts	2026-12-15 16:37:27.978649500 +0800
+@@ -109,8 +109,34 @@
+   | 'progressive-blur'
+   | 'text'
+ 
++export interface PlainRectGradientStop {
++  /** 0..1 along the gradient axis (CSS color-stop position). */
++  offset: number
++  color: [number, number, number, number] // rgba 0..1
++}
 +
-+  /** [LOCAL PATCH S1B — see vendor/VENDOR.md §3.3] Remove a single toggle
-+   *  group's dynamic state. Idempotent: returns false when groupId is absent.
-+   *  Does not touch any other group, element state, cache or scheduler state;
-+   *  a later ensureToggleState(groupId, initialFraction) recreates the group
-+   *  from scratch (preserving first-frame landing semantics). */
-+  removeToggleGroup(this: LiquidGlassRenderer, groupId: string): boolean {
-+    return this.toggleStates.delete(groupId)
-+  },
++/**
++ * [LOCAL PATCH S2B — see vendor/VENDOR.md §3.9] Optional gradient fill for
++ * `plain-rect` (upstream plain-rect is solid color only). Supports up to 3
++ * stops and CSS-like linear/radial geometry relative to the element rect.
++ */
++export interface PlainRectGradientSpec {
++  type: 'linear' | 'radial'
++  /** CSS linear-gradient angle in degrees (0 = up, 90 = right, 180 = down). */
++  angleDeg?: number
++  /** Radial-gradient center as fractions of rect width/height (CSS "at x% y%"). */
++  center?: [number, number]
++  /** Radial-gradient radii as fractions of rect width/height (CSS ellipse size). */
++  radius?: [number, number]
++  stops: PlainRectGradientStop[]
++}
++
+ export interface PlainRectSpec {
+   color: [number, number, number, number] // rgba
++  /** Optional per-corner radii [topLeft, topRight, bottomRight, bottomLeft] (CSS px). */
++  cornerRadii?: [number, number, number, number]
++  /** Optional gradient fill; when absent, `color` solid fill is used unchanged. */
++  gradient?: PlainRectGradientSpec
  }
---- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-dirty.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/methods-dirty.ts	2026-12-14 20:52:25.582088900 +0800
-@@ -47,6 +47,13 @@
-
- export const dirtyTrackingMethods = {
-   markElementDirty(this: LiquidGlassRenderer, id: string) {
-+    // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene SURFACE element
-+    // that is marked dirty has changed visually even though its config did
-+    // not (press tint, animated fill, re-rasterized text) → the scene CONTENT
-+    // changed and scene blur cache entries must not be reused. Glass elements
-+    // are excluded on purpose: a moving indicator must not invalidate the
-+    // scene cache.
-+    if (this.surfaceIds.has(id)) this.sceneContentVersion++
-     this.dirtyElementIds.add(id)
-     // Invalidate this element's cached elFbo so the render loop re-rasterizes
-     // it instead of compositing a stale texture. We only flip the valid flag,
---- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-animation.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/methods-animation.ts	2026-12-14 20:52:25.663110500 +0800
-@@ -317,6 +317,12 @@
-         // markGroupDirty resolves groupId → element ids so only the affected
-         // group's elements are marked — unrelated independent caches stay valid.
-         if (groupDirty) this.markGroupDirty(groupId)
-+        // [LOCAL PATCH R21 — see vendor/VENDOR.md §3.6] A scene surface bound
-+        // to this group (toggle track / slider fill / tab content) re-renders
-+        // with the group's animated value, so the scene CONTENT changed even
-+        // though no element config changed. Bump the scene content version so
-+        // scene blur cache entries are not reused for a stale frame.
-+        if (groupDirty && this.surfaceGroupIds.has(groupId)) this.sceneContentVersion++
-       }
-
-       // --- Scroll inertia (no spring rebound) ---
+ 
+ export interface ProgressiveBlurSpec {
+--- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/shaders/scene-fg.ts	2026-10-09 00:24:53.000000000 +0800
++++ server/miniapp/src/liquid-glass/vendor/shaders/scene-fg.ts	2026-12-15 16:37:28.041206400 +0800
+@@ -96,6 +96,16 @@
+ uniform vec2  uSize;
+ uniform vec4  uCornerRadii;
+ uniform vec4  uColor;       // rgba (premultiplied not required; alpha used as-is)
++// [LOCAL PATCH S2B — see vendor/VENDOR.md §3.9] Optional gradient fill.
++uniform float uGradientMode;    // 0 = solid uColor, 1 = linear, 2 = radial
++uniform vec2  uGradientDir;     // unit direction for linear (top-left coords)
++uniform float uGradientLength;  // linear gradient line length (px, same space as uSize)
++uniform vec2  uGradientCenter;  // radial center relative to element top-left (px)
++uniform vec2  uGradientRadius;  // radial radii (px)
++uniform vec4  uGradientColor0;
++uniform vec4  uGradientColor1;
++uniform vec4  uGradientColor2;
++uniform vec3  uGradientOffsets; // stop offsets x=0, y=1, z=2
+ 
+ ${SDF_GLSL}
+ 
+@@ -116,7 +126,31 @@
+         if (sdClip > 0.5) discard;
+         alpha = 1.0 - smoothstep(-0.5, 0.5, sdClip);
+     }
+-    gl_FragColor = vec4(uColor.rgb, uColor.a * alpha);
++    vec4 baseColor = uColor;
++    if (uGradientMode > 0.5) {
++        float t;
++        if (uGradientMode < 1.5) {
++            t = dot(localCoord - halfSize, uGradientDir) / max(uGradientLength, 1e-4) + 0.5;
++        } else {
++            vec2 q = (localCoord - uGradientCenter) / max(uGradientRadius, vec2(1e-4));
++            t = length(q);
++        }
++        vec4 gc;
++        if (t <= uGradientOffsets.x) {
++            gc = uGradientColor0;
++        } else if (t < uGradientOffsets.y) {
++            gc = mix(uGradientColor0, uGradientColor1,
++                (t - uGradientOffsets.x) / max(uGradientOffsets.y - uGradientOffsets.x, 1e-4));
++        } else if (t < uGradientOffsets.z) {
++            gc = mix(uGradientColor1, uGradientColor2,
++                (t - uGradientOffsets.y) / max(uGradientOffsets.z - uGradientOffsets.y, 1e-4));
++        } else {
++            gc = uGradientColor2;
++        }
++        // uColor.a carries the enterProgress alpha multiplier in gradient mode.
++        baseColor = vec4(gc.rgb, gc.a * uColor.a);
++    }
++    gl_FragColor = vec4(baseColor.rgb, baseColor.a * alpha);
+ }
+ `
+ 
