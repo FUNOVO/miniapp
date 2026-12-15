@@ -63,6 +63,18 @@ export const backgroundMethods = {
       // the canvas opaque again).
       this.bindFBO(this.fboA)
       gl.disable(gl.SCISSOR_TEST)
+      // [LOCAL PATCH S2B-ROUTE — see vendor/VENDOR.md §3.10] Avoid a WebGL
+      // framebuffer/texture feedback loop on the transparent path. The
+      // previous frame's final blit (drawCopy(curTex)) leaves the scene
+      // texture (fboATex) bound on texture unit 0; after a route round-trip
+      // the re-registered plain-rect elements draw into fboA whose colour
+      // attachment IS fboATex. The plain-rect program declares the
+      // uContinuousSdf sampler (defaults to unit 0), so every such draw hit
+      // a feedback loop and was silently DROPPED by WebGL — making the hero
+      // gradient / card backdrop disappear after returning to Home. Clear
+      // unit 0 exactly like the solid-background (R-31) and wallpaper paths.
+      gl.activeTexture(gl.TEXTURE0)
+      gl.bindTexture(gl.TEXTURE_2D, null)
       gl.clearColor(0, 0, 0, 0)
       gl.clear(gl.COLOR_BUFFER_BIT)
       return

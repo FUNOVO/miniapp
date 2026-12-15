@@ -213,3 +213,23 @@ dist/assets/index-*.js         492.88 kB │ gzip:150.89 kB
 ## 10. 明确未开始
 
 S2-C、整个首页其余卡片/表面迁移、Book/Mine 页面、TabBar 迁入全局 Stage、删除旧底栏 Canvas、文字/图标 Canvas 化、显式 reinit、缓存策略进一步优化均未开始；等待人工审查与下一轮授权。
+
+---
+
+## 11. 路由往返故障修复记录（S2-B-fix）
+
+> 交付后回归发现：首页 →「立即选座」→ 底部「首页」返回首页后，Hero 渐变消失、Hero 标题/装饰弧线不可见、统计卡片出现黑色描边矩形。
+> 详细验证见 `migration-docs/qa/s2-b-route-return-regression.txt`，补丁见 `vendor/VENDOR-PATCH-S2B-ROUTE-RETURN.diff`，登记 `vendor/VENDOR.md` §3.10。
+
+- **根因**：透明 Stage 分支 `renderBackground()`（`vendor/renderer/methods-render-background.ts`）清屏前未解绑纹理单元 0。
+  上一帧 `drawCopy(curTex)`（`methods-fbo.ts:326-337`）把 `fboATex` 留在单元 0；路由返回后重新注册的 3 个 plain-rect
+  （Hero linear/radial + 卡片 backdrop）绘制到 `fboA` 时命中 WebGL 帧缓冲/纹理反馈回路，3 次 `glDrawArrays` 被静默丢弃
+  （Console 出现 3 条 `GL_INVALID_OPERATION: glDrawArrays: Feedback loop formed between Framebuffer and active Texture.`）。
+  Registry 实际始终正确（修复前返回首页仍是 owners=3 / elementIds=4 / Stage ready / Canvas 同一节点），问题是 Scene FBO 绘制丢失。
+- **修复**：透明分支在 `gl.clearColor/gl.clear` 前增加 `gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null)`（逻辑 +2 行），
+  与 R-31（backgroundColor）/wallpaper 分支一致；未改 Shader、Registry、Host、缓存开关或元素配置。
+- **验证**：真实点击往返 5 次每次 owners=3 / 4 元素 / 同一 Stage Canvas / 无 GL 警告，截图 `qa/s2-b-route-return-after.png` 视觉恢复；
+  透明 Renderer 隔离测试：`setElements([gradient]) → 渲染 → setElements([]) → 渲染 → setElements([gradient]) → 渲染`
+  fboA 像素 `[0,129,126,255] → [0,0,0,0] → [0,129,126,255]`（修复前返回帧被丢弃）；
+  刷新/滚动/DPR2 尺寸模拟/Stage 初始化失败回退/Context Lost/R-21/R-26/R-31/GL 计数平衡（44/44、38/38、40/40、2/2）/空闲 rAF=0 全部通过。
+- **构建**：`npm run build` 成功（138 modules，JS 492.94 kB / gzip 150.89 kB，CSS 30.28 kB / gzip 6.48 kB）。

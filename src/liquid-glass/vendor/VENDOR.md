@@ -45,6 +45,7 @@
 | S1-F | `renderer/index.ts`、`methods-elements.ts`、`methods-dirty.ts`、`methods-animation.ts` | 见 §3.7（S1-F：场景签名改为整份配置规范化 + 运行期状态依赖表面） | S1-E 的签名只覆盖少数字段，`enterProgress`/`scroll`/`text.maxLines` 等未纳入 |
 | S2-A | `renderer/index.ts`、`methods-render.ts`、`methods-render-background.ts` | 见 §3.8（S2-A：可选透明画布 + 透明 Scene 清屏，用于全局 Stage 叠加在 DOM 页面之上） | 上游 context 固定 `alpha:false`，canvas 不透明；`render()` 无背景时早退，无法只绘制局部玻璃 |
 | S2-B | `renderer/types.ts`、`renderer/methods-uniforms.ts`、`renderer/methods-render-nonglass-plain-rect.ts`、`shaders/scene-fg.ts` | 见 §3.9（S2-B：`plain-rect` 可选 `gradient` 线性/径向渐变填充 + 可选逐角 `cornerRadii`；默认 solid 路径不变） | 上游 `plain-rect` 仅支持单色 `plainRect.color`，无法表达 Home Hero 的 `radial-gradient + linear-gradient(150deg)`；`setSdfUniforms` 仅写入统一 cornerRadius |
+| S2-B-fix | `renderer/methods-render-background.ts` | 见 §3.10（路由往返透明画布反馈回路修复：透明分支清屏前解绑纹理单元 0） | 透明模式 `renderBackground()` 清屏未重绑单元 0；上一帧 `drawCopy` 留下 `fboATex`，路由返回后重注册的 plain-rect 命中 `fboA` 反馈回路被 WebGL 静默丢弃 |
 
 ### 3.1 S2 补丁（M2：纹理注入）
 
@@ -248,8 +249,31 @@
   不修改任何其他 ElementKind、Shader、缓存 key、绘制顺序、`useBlurCache` 或动画参数。
 - **不新增公开方法**；新增配置字段自动进入 S1-F 的整份配置规范化场景签名（渐变参数变化会触发 `sceneContentVersion++`）。
 - **差异文件**：本轮相对上一提交的差异 → `vendor/VENDOR-PATCH-S2B.diff`（209 行）；
-  当前 vendor 相对上游的**全量**差异（S2 / S8 / S1-B / S1-D / S1-E / S1-F / S2-A / S2-B）
-  → `vendor/VENDOR-DIFF-UPSTREAM.diff`（753 行；含 `--strip-trailing-cr` 行尾归一化）。
+  当前 vendor 相对上游的**全量**差异（S2 / S8 / S1-B / S1-D / S1-E / S1-F / S2-A / S2-B / S2-B-fix）
+  → `vendor/VENDOR-DIFF-UPSTREAM.diff`（765 行；含 `--strip-trailing-cr` 行尾归一化）。
+
+### 3.10 S2-B-fix 补丁（路由往返透明画布反馈回路修复）
+
+> 故障：首页 → 选座 → 返回首页后，Hero 渐变背景与卡片背景 surface 消失、玻璃卡片只留下黑色轮廓，Console 出现
+> `GL_INVALID_OPERATION: glDrawArrays: Feedback loop formed between Framebuffer and active Texture.`（3 次）。
+
+- **根因**：透明 Stage 模式 `renderBackground()`（`methods-render-background.ts` 的 `transparentCanvas` 分支）只做
+  `bindFBO(fboA)` + clear，**没有重绑纹理单元 0**。上一帧末尾的最终 blit `drawCopy(curTex)`（`methods-fbo.ts:326-337`）
+  把场景纹理 `fboATex` 留在纹理单元 0；离开首页时元素表清空、返回后 `setElements()` 重新加入 3 个 `plain-rect`
+  （Hero linear/radial + 卡片 backdrop），它们的 `plainRectProgram` 声明 sampler `uContinuousSdf`（默认单元 0），
+  而当前 FBO `fboA` 的颜色附件正是 `fboATex` → WebGL 判定帧缓冲/纹理反馈回路并**静默丢弃 draw**。
+  S2-A 只有 1 个 plain-rect 且当时未逐像素验证路由返回后的画面；S2-B 新增 2 个渐变 plain-rect 后问题稳定复现。
+  该缺陷与 §3.5（S1-E R-31）同类，但当时只修复了 `backgroundColor` 分支，透明分支（S2-A 引入）遗漏。
+- **修复（最小改动，1 处 2 行）**：在 `transparentCanvas` 分支 `gl.clearColor/gl.clear` 之前增加
+  `gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, null)`，与 solid（R-31）/ wallpaper 分支约定一致。
+- **不改动**：不改 Shader、不重建 Renderer/Canvas、不清 blur cache、不关 `useBlurCache`、不改 Registry/Host、
+  不改 plain-rect 其他绘制路径/绘制顺序/动画参数；不新增公开 API。
+- **验证**：真实 Renderer 透明模式 `setElements([gradient]) → render → setElements([]) → render → setElements([gradient]) → render`
+  像素由 `[0,129,126,255] → [0,0,0,0] → [0,129,126,255]`（修复前返回帧会被丢弃为 `[0,0,0,0]`）；
+  实际首页真实点击往返 5 次，每次 owner=3 / 元素=4 / Stage ready / Canvas 同一节点 / 无 GL 警告，
+  截图 `s2-b-route-return-after.png` 与首次加载一致；R-21/R-26/R-31 回归通过。
+- **差异文件**：`vendor/VENDOR-PATCH-S2B-ROUTE-RETURN.diff`（23 行）；
+  全量差异见 `vendor/VENDOR-DIFF-UPSTREAM.diff`（765 行）。
 
 ## 4. 上游已知问题（来自 `worklog.md` 阅读结论）
 

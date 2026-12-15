@@ -249,8 +249,8 @@
      for (const id of nextIds) if (!prevIds.has(id)) this.fgDirtyIds.add(id)
      // Mark buttons whose label/rect/color/icon changed as needing rasterization.
 --- .audit-upstream/liquid-glass-webgl-main/src/components/liquid-glass/renderer/methods-render-background.ts	2026-10-09 00:24:53.000000000 +0800
-+++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-background.ts	2026-12-14 21:10:05.269251100 +0800
-@@ -54,10 +54,36 @@
++++ server/miniapp/src/liquid-glass/vendor/renderer/methods-render-background.ts	2026-12-15 16:49:30.525014300 +0800
+@@ -54,10 +54,48 @@
     *  (never composited with elements) — used by the blur cache. */
    renderBackground(this: LiquidGlassRenderer) {
      const gl = this.gl
@@ -263,6 +263,18 @@
 +      // the canvas opaque again).
 +      this.bindFBO(this.fboA)
 +      gl.disable(gl.SCISSOR_TEST)
++      // [LOCAL PATCH S2B-ROUTE — see vendor/VENDOR.md §3.10] Avoid a WebGL
++      // framebuffer/texture feedback loop on the transparent path. The
++      // previous frame's final blit (drawCopy(curTex)) leaves the scene
++      // texture (fboATex) bound on texture unit 0; after a route round-trip
++      // the re-registered plain-rect elements draw into fboA whose colour
++      // attachment IS fboATex. The plain-rect program declares the
++      // uContinuousSdf sampler (defaults to unit 0), so every such draw hit
++      // a feedback loop and was silently DROPPED by WebGL — making the hero
++      // gradient / card backdrop disappear after returning to Home. Clear
++      // unit 0 exactly like the solid-background (R-31) and wallpaper paths.
++      gl.activeTexture(gl.TEXTURE0)
++      gl.bindTexture(gl.TEXTURE_2D, null)
 +      gl.clearColor(0, 0, 0, 0)
 +      gl.clear(gl.COLOR_BUFFER_BIT)
 +      return

@@ -1,0 +1,160 @@
+S2-B 首页路由往返后 WebGL 场景丢失 · 故障修复验证记录
+环境：IDE 内置 Chromium（ANGLE / NVIDIA GeForce RTX 3050 Laptop GPU, D3D11），WebGL 1.0，DPR=1，
+      实际视口 403×680（本轮 IDE 内置窗口宽度），页面 http://127.0.0.1:5173/；后端未启动（/api/reader/* 500）。
+基线：HEAD be7ed8d（S2-B 首次提交）；工作区无未提交的用户修改（修复仅涉及 vendor 透明背景分支）。
+操作：真实点击路径：首页 →「立即选座」→ 选座页 → 底部 TabBar「首页」，重复 5 次。
+
+======================================================================
+一、故障现象（修复前复现）
+======================================================================
+首次打开首页正常：
+  Stage status=ready；owners=3；elementIds=4；canvases=2；Hero 渐变/标题/装饰弧线正常；
+  统计卡片玻璃正常（重叠区像素 (219,233,232)…，下部 (253,254,253)）。
+点击「立即选座」进入 #/book 后点击底部「首页」返回 #/：
+  - 页面视觉：Hero 绿色渐变背景完全消失，Hero 标题/装饰弧线不可见（白字叠在浅色页面底上），Hero 区域为浅色；
+    统计卡片出现明显黑色描边矩形，内部玻璃效果丢失；Hero 按钮、统计数字、区域列表、TabBar 仍在。
+  - 状态观测（修复前）：
+      Host status=ready，canvasAttached=true，glContextLost=false；
+      Registry owners=3（home:hero:scene:seq4、home:quick-stats:scene:seq5、home:quick-stats:glass:seq6），
+      appliedOwnerIds=3，elementIds=4（顺序 normal），elementCount=4，
+      registrySetElementsCalls=3、committed=3、blocked=0、failed=0、rollbacks=0；
+      sceneContentVersion=3；blurCacheKeys=['scene_home:quick-stats:glass:glass_6_k']；useBlurCache=true；
+      canvases=2（Stage + 旧底栏），Stage canvas 节点仍存在；
+      hero/card 的 data-glass-scene 均为 'on'，hero backgroundImage=none，card backgroundColor=rgba(0,0,0,0)；
+      Registry 元素表与 Renderer 实际元素表一致、未丢失 —— 说明不是注册/注销或合并覆盖问题，而是 Scene FBO 绘制失败。
+  - Console（关键证据，发生在返回首页后的首帧）：
+      [warn] ... GL_INVALID_OPERATION: glDrawArrays: Feedback loop formed between Framebuffer and active Texture. ×3
+      （3 次对应 Hero linear、Hero radial、卡片 backdrop 共 3 个 plain-rect draw；无 JS 异常；
+        /api/reader/meta 与 /api/reader/announcements 500 为后端未启动，与渲染故障无关。）
+  - 资源/动画状态（修复前）：Renderer rendererCreated=1、rendererDisposed=0，resizeCalls=2，
+    registryCacheInvalidations=3，live.needsRedraw=false、rafId/animRafId null。
+
+======================================================================
+二、根因与源码位置
+======================================================================
+根因：透明 Stage 模式的 `renderBackground()` 清屏前没有解绑纹理单元 0，导致路由返回后重绘 plain-rect 时
+      命中 WebGL 帧缓冲/纹理反馈回路，三个 plain-rect 的 draw 被 WebGL 静默丢弃。
+
+源码链路（vendor）：
+  src/liquid-glass/vendor/renderer/methods-render-background.ts
+    - transparentCanvas 分支（原约 :57-68）：bindFBO(fboA) → clearColor(0,0,0,0) → clear() → return；
+      未执行 gl.activeTexture(TEXTURE0)/gl.bindTexture(TEXTURE_2D, null)。
+    - 对比同文件 backgroundColor（R-31）分支（约 :78-86）与 wallpaper 分支：都会重绑单元 0。
+  src/liquid-glass/vendor/renderer/methods-fbo.ts:326-337
+    - drawCopy(srcTex)：gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, srcTex);
+      render() 每帧结尾（含 0 元素帧与普通帧）都会调用 drawCopy(curTex)，把场景纹理 fboATex 留在纹理单元 0。
+  src/liquid-glass/vendor/renderer/methods-render.ts:87
+    - 透明画布不会早退；每次 setElements/滚动/重绘都会进入 renderBackground()。
+  src/liquid-glass/vendor/renderer/methods-render-nonglass-plain-rect.ts
+    - plainRectProgram 声明 sampler `uContinuousSdf`（默认绑定单元 0）；即使 useContinuousSdf=false，
+      sampler 仍默认采样单元 0 的纹理。上一帧遗留的 fboATex 正是当前绑定 FBO fboA 的颜色附件 →
+      WebGL 规范要求丢弃命中反馈回路的 draw（静默丢弃，仅控制台 warn）。
+  src/liquid-glass/vendor/renderer/methods-render.ts 元素循环
+    - 离开首页时元素表清空（setElements([])）触发 0 元素帧并 drawCopy(fboATex)；
+      返回首页重新注册 3 个 plain-rect 后首个渲染帧即触发上述反馈回路，
+      3 个 plain-rect 全部被丢弃 → Hero 渐变与卡片 backdrop 从 Scene FBO 消失；玻璃采样透明/异常场景 →
+      卡片只剩黑色轮廓。与 Registry / Host / 缓存机制无关（Registry 状态始终正确）。
+  （S2-A 只有 1 个 plain-rect 且此前未核对路由返回后的逐像素画面；S2-B 新增 2 个渐变 plain-rect 后稳定复现。
+   与 S1-E R-31 同类，但当时只修了 backgroundColor 分支，S2-A 引入的透明分支遗漏。）
+
+Registry / Host / Renderer 排查结论：
+  - HomeView 未被 KeepAlive 包裹；离开首页 HomeView 卸载 → Hero/Card 适配器 onBeforeUnmount 注销 3 owner；
+    返回重新 mount → onMounted 重新 register 3 owner（seq 递增，layer 不变）。
+  - Registry 在修复前后均正确保留/合并元素表（owners=3、elementIds=4、applied 一致），无覆盖、无残留。
+  - Renderer 未重建（rendererCreated=1/disposed=0），Canvas 节点 identity 未变化，Context 未丢失，
+    Stage 始终 ready；不是纹理上传/释放或缓存开关问题（useBlurCache=true 全程未改）。
+
+======================================================================
+三、最小修复
+======================================================================
+文件：src/liquid-glass/vendor/renderer/methods-render-background.ts（+12 行，含注释；逻辑 +2 行）
+在 transparentCanvas 分支 `gl.clearColor(0,0,0,0); gl.clear(...)` 之前增加：
+  gl.activeTexture(gl.TEXTURE0)
+  gl.bindTexture(gl.TEXTURE_2D, null)
+与 backgroundColor（R-31）/wallpaper 分支“占用单元 0 前先重绑”的约定一致；不改 Shader、不重建 Renderer/Canvas、
+不清缓存、不关闭 blur cache、不改 Registry/Host/元素配置/绘制顺序/动画参数。
+
+补丁登记：
+  vendor/VENDOR.md §3.10（表格 S2-B-fix）
+  vendor/VENDOR-PATCH-S2B-ROUTE-RETURN.diff（23 行）
+  vendor/VENDOR-DIFF-UPSTREAM.diff（765 行，更新）
+
+修复后状态（真实点击返回首页）：
+  status=ready；owners=3；ownerSeq=home:hero:scene:4 / home:quick-stats:scene:5 / home:quick-stats:glass:6；
+  elementIds=4（linear/radial/backdrop/glass 顺序不变）；sameStageCanvas=true；rendererCreated=1、disposed=0；
+  version=3；blurKeys=['scene_home:quick-stats:glass:glass_6_k']；useBlurCache=true；
+  attrs hero/card='on'，hero backgroundImage=none；Console 无 Feedback/GL_INVALID 警告。
+  截图：migration-docs/qa/s2-b-route-return-after.png（403×680，5 次往返后）
+  像素采样（修复后 5 次往返后）：
+    hero(60,100)=(16,135,124)  hero(340,100)=(41,120,100)  hero(340,260)=(12,98,91)
+    card 顶重叠区(60,305)=(219,233,232) (60,315)=(222,235,234) (60,325)=(230,239,239)
+    card 下部(60,360)=(253,254,253) (340,370)=(253,254,253)  pageBg(5,400)=(244,246,243)
+  → Hero 渐变、标题/装饰、统计玻璃正常恢复（与首次加载视觉一致）。
+
+======================================================================
+四、修复前后 Registry 状态对照
+======================================================================
+时间点             status  owners  ownerSeq(hero/cardScene/cardGlass)  elementCount  applied  canvases  version  setEl  cacheInv  GL warning
+修复前(首页首次)   ready   3       1 / 2 / 3                          4             3        2         1        1      1         0
+修复前(返回首页)   ready   3       4 / 5 / 6                          4             3        2         3        3      3         3×Feedback loop
+修复后(首页首次)   ready   3       1 / 2 / 3                          4             3        2         1        1      1         0
+修复后(返回第1次)  ready   3       4 / 5 / 6                          4             3        2         3        3      3         0
+修复后(返回第2次)  ready   3       7 / 8 / 9                          4             3        2         5        5      5         0
+修复后(返回第3次)  ready   3       10 / 11 / 12                       4             3        2         7        7      7         0
+修复后(返回第4次)  ready   3       13 / 14 / 15                       4             3        2         9        9      9         0
+修复后(返回第5次)  ready   3       16 / 17 / 18                       4             3        2         11       11     11        0
+（每次 book 页 owners=0、elementCount=0、canvas=2、Stage ready、Stage canvas 节点 identity 不变；
+  每次返回 page/home 元素顺序均为 hero linear → hero radial → card backdrop → card glass。）
+
+======================================================================
+五、回归测试结果（修复后）
+======================================================================
+1) 真实点击往返 5 次（A→B→C 重复 5 次）：
+   每次 book：status=ready、owners=0、elementCount=0、canvases=2、sameStageCanvas=true；
+   每次 home：status=ready、owners=3、elementIds=4、version 递增 3/5/7/9/11、attrs on、heroBg=none、
+            sameStageCanvas=true、rendererCreated=1、rendererDisposed=0、glLost=false；
+   Console 全量 40 条中匹配 Feedback/GL_INVALID/Uncaught/TypeError = 0（仅 API 500）。
+2) 首页刷新：重载后 status=ready、owners=3、elementIds=4、version=1、setElements=1；
+   视觉与首次加载一致。
+3) 页面滚动：临时插入 900px spacer（测试后移除），scrollTo(0,140)：
+   Host/live scrollY=140，contentHeight 680→1532；card screen top=160、hero screen bottom=190（重叠 30px 不变）；
+   滚动不新增 setElements（仅宽度随滚动条重排导致布局更新）；移除 spacer 后回滚 scrollY=0、card top=300。
+4) 窗口/DPR 模拟（Emulation 390×844 @ DPR2）：
+   stage css=[390,844]，canvas/FBO=[780,1688]，hostDpr=2，rendererResizeCalls=2，dprChangeEvents=1，
+   owners=3、elementCount=4、attrs on、hero/card rect 正确；清除 Emulation 并重载恢复正常。
+5) Stage 初始化失败（仅 #glass-stage getContext('webgl')→null 注入，测试后移除）：
+   Stage failed（phase=renderer，message='WebGL not supported'），Stage canvas 移除；
+   hero/card data-glass-scene 属性移除；hero backgroundImage 恢复原 radial+linear 渐变；
+   card background=rgb(255,255,255)、box-shadow 恢复原值；旧底栏 glass-tabbar-canvas 仍在，tabbar--glass 正常。
+6) Context Lost（#glass-stage loseContext）：
+   status=context-lost，canvasAttached=false，rendererDisposed=1，canvasRemoved=1；
+   canvases=[glass-tabbar-canvas]；hero/card attrs 移除，Hero CSS 渐变、卡片样式恢复；旧底栏正常。
+7) 直接真实 Renderer 回归：
+   - 透明模式路由往返模拟：const r=new LiquidGlassRenderer(canvas,{alpha:true})；resize(300,160)；
+     setElements([gradient plain-rect]) → render → fboA 中心 [0,129,126,255]；
+     setElements([]) → render → 中心 [0,0,0,0]；
+     setElements([gradient]) → render → 中心 [0,129,126,255]（修复前会被反馈回路丢弃为 [0,0,0,0]）；
+     再 render 一帧仍 [0,129,126,255]。✔
+   - R-31 solid 背景路径：白底 + 红 plain-rect 连续三帧 [255,0,0,255]；version 改变可触发更新。✔
+   - R-26：两场景玻璃预热缓存 keys=[scene_gA_8_k, scene_gB_8_k]，warm gB=[219,219,255]；
+     同帧改品红 + setScrollY(2)：sceneScrollChangedThisFrame=true，cache .get 次数=0，gB=[255,219,255]；
+     useBlurCache=true，keys 不变。✔
+   - R-21：场景内容/配置变化 sceneContentVersion 递增（应用 Hero padding 变化 1→5；梯度 stops 改变 3→4；
+     像素更新）；sceneVersion 失配重新计算。✔
+8) 资源与空闲：
+   - 首次加载：canvases=2（Stage + 旧底栏）；Stage Renderer=1；owners=3；Scene 元素=4；19/19 Program；
+   - 应用卸载：GL create/delete 计数 texture 44/44、framebuffer 38/38、program 40/40、buffer 2/2（净差 0）；
+     canvases 归零，unmountError=null；
+   - 空闲 1000ms rAF 增量=0；needsRedraw=false、rafId=null、animRafId=null。
+9) Build：npm run build 成功；138 modules transformed；
+   dist/index.html 0.63 kB (gzip 0.43)；dist/assets/index-*.css 30.28 kB (gzip 6.48)；
+   dist/assets/index-*.js 492.94 kB (gzip 150.89)；唯一警告：vendor/renderer/index.ts "use client" ignored（既有）。
+
+======================================================================
+六、未解决问题 / 备注
+======================================================================
+- 真机 / iOS Safari、真机软键盘/地址栏/显存未验证（沿用既有待真机项）。
+- API /api/reader/meta、/api/reader/announcements 返回 500 是本地后端未启动，非渲染故障；已与 WebGL 故障区分。
+- 既有已知项（非本故障引入、未扩大范围）：Stage 失败后 Registry 条目残留（无 GL 泄漏，reinit 前需清理）；
+  use-glass-scene-card 双 owner 部分注册失败未清理第一个 owner；两适配器布局变化可能产生多次提交。
+- 本修复不改 Registry/Host/Renderer 架构，不重建 Canvas/Renderer，不关闭 blur cache，S2-B Hero 渐变与 S2-A 玻璃均保留。
