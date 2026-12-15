@@ -115,18 +115,11 @@ useGlassSceneCard(quickStatsRef, {
   sceneOwnerId: 'home:quick-stats:scene',
   glassOwnerId: 'home:quick-stats:glass',
   cornerRadius: 18,
-  // --bg of the page shell (#f4f6f3) — the surface the glass refracts.
-  backdropColor: [244 / 255, 246 / 255, 243 / 255, 1],
-  backdropPadding: 8,
-  // The card overlaps the hero by 30px (margin-top: -30px). Above the hero
-  // bottom the real background is the hero gradient (already in the Scene);
-  // only below it should the flat page-colour backdrop be painted.
-  backdropTopBoundary: (viewport) => {
-    const hero = heroRef.value
-    if (!hero) return null
-    const r = hero.getBoundingClientRect()
-    return r.bottom + (window.scrollY || 0) - viewport.stageRect.top
-  },
+  // Global Sunset Ivory background now owns the Scene backdrop for the whole
+  // app (including the Hero gradient at the top of Home). Drop the card's own
+  // flat #f4f6f3 backdrop so the glass refracts the real global Scene
+  // background (Hero gradient in the 30px overlap, Sunset Ivory below).
+  includeBackdrop: false,
 })
 
 // S2-C: second real card — the conditional "下一场" reservation card
@@ -140,8 +133,9 @@ useGlassSceneCard(nextCardRef, {
   sceneOwnerId: 'home:next-card:scene',
   glassOwnerId: 'home:next-card:glass',
   cornerRadius: 16,
-  backdropColor: [244 / 255, 246 / 255, 243 / 255, 1],
-  backdropPadding: 8,
+  // The persistent global Sunset Ivory Scene background is already behind
+  // this card; no card-local flat backdrop is needed.
+  includeBackdrop: false,
   // High-transparency material inspired by the upstream Dialog card:
   // transparent surface (not opaque white), genuine lens refraction, moderate
   // blur/vibrancy/depth, plain white rim highlight and soft inner/outer shadow.

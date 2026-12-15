@@ -642,3 +642,19 @@
 | 已知策略限制 | 上游 `blurCacheMissesPerFrame=1` + 按需渲染：多场景玻璃首帧仅第一个玻璃写入 blur cache，next-card 首帧 deferred；隔离 Renderer 验证其 scene_ 缓存写入/命中/内容失效；未修改全局缓存策略 |
 | 资源 | Stage Renderer 1 / Context 1；总 DOM canvas 2（Stage + 旧底栏过渡）；owners 5；Scene 元素 6；卸载 texture 47/47、framebuffer 40/40、program 40/40、buffer 2/2；空闲 rAF 0 |
 | 未验证 | iOS Safari、真机触摸/滚动、真实设备 DPR/地址栏/软键盘/显存、低端 GPU、多玻璃同屏滚动成本（[待真机验证]） |
+
+---
+
+## 全局视觉更新（Sunset Ivory 全站背景，2026-12-15）
+
+> 仅追加当前状态，不修改历史结论。实现与验证见 `20-global-sunset-ivory-background.md`、`qa/sunset-ivory-background-tests.txt`。
+
+| 项 | 当前状态 |
+|---|---|
+| 全局背景架构 | 新增 `global:sunset-ivory-background` owner（layer=scene，seq=1，App/Stage 常驻）；3 个 plain-rect（#F5F5F0 暖白底 + 右上 #F2D9B8 径向光晕 + 左下 #E9C69D 径向光晕，S2-B gradient Shader）；无新增纹理/FBO/vendor 补丁 |
+| 页面覆盖/层叠 | `.page { position:relative; z-index:2 }` 置于 Stage(z1) 之上；body/.app-shell 使用同参数 Sunset Ivory CSS 回退；Home 卡片设 `includeBackdrop:false` 移除旧 #f4f6f3 扁平 backdrop，玻璃采样全局 Scene 背景 |
+| Scene 验证 | 独立 Renderer Scene FBO 像素：topRight [244,234,219]、center [245,243,238]、bottomLeft [242,233,219]（alpha255）；glass-shape 在背景上 fboB [246,245,239] 且背景改青绿后变 [32,140,128]，sceneContentVersion 1→2 |
+| 路由/生命周期 | 5 次首页↔选座往返：global owner seq=1 始终存在、无重复；同 Stage Canvas；Canvases 2（Stage+旧底栏过渡）；hideTab 路由 1；RendererCreated=1/Disposed=0；无 Feedback/GL_INVALID |
+| 异常回退 | Stage 初始化失败与 Context Lost：canvas 移除、CSS Sunset Ivory 生效、Hero/卡片 DOM 回退正常、旧底栏正常；无重复注册背景 |
+| 资源 | 无新增 GL 资源；卸载 texture 44/44、framebuffer 38/38、program 40/40、buffer 2/2；空闲 rAF 0；useBlurCache=true |
+| 已知限制 | 旧底栏 P1 过渡 canvas 仍在（非 S3 范围，总 DOM canvas=2）；真机/iOS/性能未验证；Mine/Detail/CheckIn QA 使用本地测试 token（API 500 空态） |

@@ -38,6 +38,8 @@
 > **第十七轮补充修复**：首页↔选座路由往返后 Hero/玻璃丢失（透明分支 `renderBackground()` 未解绑纹理单元 0 导致 feedback loop，plain-rect draw 被 WebGL 丢弃）；已在 `methods-render-background.ts` 透明分支清屏前解绑单元 0 修复（`VENDOR.md` §3.10 / `VENDOR-PATCH-S2B-ROUTE-RETURN.diff`，提交 `c3d570e`），记录见 `qa/s2-b-route-return-regression.txt`。
 >
 > **第十八轮更新（2026-12-15）**：**S2-C 完成** —— 首页第二张真实业务卡片 `.next-card.card`（“下一场”预约卡片）迁移为上游 `glass-shape` 透明液态玻璃（高透明 surfaceColor、lens 折射、blur/saturation/depth/chromatic、白色 rim highlight、内外阴影），显式 `independentBackdrop:false` 采样内部 Scene FBO；未选择「选择区域」（外层无稳定视觉表面、内部为动态列表/错误占位）。新增 owners `home:next-card:scene` / `home:next-card:glass`，Scene 顺序 Hero→quick-stats backdrop→next-card backdrop→quick-stats glass→next-card glass；`use-glass-scene-card.js` 支持完整 glass 参数（S2-A 默认不变）、组件 ref `$el`、条件卡片生命周期与双 owner 部分注册失败回滚清理。本轮未新增 vendor 补丁。实现记录见 `19-s2-c-home-glass-card-migration.md`，验收与截图见 `qa/s2-c-home-glass-card-tests.txt`、`qa/s2-c-*.png`。**S2-D / 其它页面 / TabBar 未开始**。
+>
+> **全局视觉更新（2026-12-15，Sunset Ivory 全站背景）**：新增全局 **Sunset Ivory（日落鱼肚白）** 暖白渐变背景体系 —— `global:sunset-ivory-background` owner（layer `scene`，seq=1，App/Stage 生命周期常驻，路由切换不注销/不重复注册），由 3 个现有 `plain-rect` 渐变元素组成（暖白底 `#F5F5F0` + 右上淡杏色 `#F2D9B8` 径向光晕 + 左下淡香槟金 `#E9C69D` 径向光晕），复用 S2-B gradient Shader，无新增纹理/FBO/vendor 补丁。`GlassStage.vue` 负责注册与尺寸更新、卸载前释放；`main.css` 提供同参数 Sunset Ivory CSS 回退并将 `.page` 提升至 Stage 之上（z2）；HomeView 对 quick-stats/next-card 设置 `includeBackdrop:false` 移除旧的扁平 `#f4f6f3` backdrop，让玻璃采样全局 Scene 背景。实现与验收见 `20-global-sunset-ivory-background.md`、`qa/sunset-ivory-background-tests.txt`、`qa/sunset-ivory-*.png`。**未迁移新卡片/页面，未开始 S3/TabBar 迁移**。
 
 ---
 

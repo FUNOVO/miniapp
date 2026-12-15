@@ -1,0 +1,215 @@
+Sunset Ivory 全站背景体系（全局 WebGL Scene 背景） · 验证记录（第十九轮）
+环境：IDE 内置 Chromium（ANGLE / NVIDIA GeForce RTX 3050 Laptop GPU, D3D11），WebGL 1.0，DPR=1，
+      实际视口 403×680（本轮 IDE 内置窗口），页面 http://127.0.0.1:5173/；后端未启动（/api/reader/* 500）。
+基线：HEAD 1462089（S2-C）；工作区开始本轮时干净，无用户未提交修改。
+测试注入（仅测试期，不写入仓库）：通过动态 import('/src/stores/booking.js') 写入预约用于 S2-C 卡片截图；
+      localStorage 写入 library-booking:token 访问 Mine/Detail/CheckIn；临时 spacer 验证滚动；
+      Emulation 390×844@DPR2 验证尺寸/DPR；getContext 注入验证 Stage 失败回退；WEBGL_lose_context 验证 Context Lost；
+      GL create/delete 计数器验证卸载资源平衡。
+
+======================================================================
+一、实施前审计
+======================================================================
+1) Renderer 背景能力：
+   - 现有 S2-B 已在 vendor `plain-rect` 上实现平滑 linear/radial gradient Shader（最多 3 stops，
+     支持 CSS 径向椭圆 center/radius + offset 颜色插值，`uGradientMode=0` 保留 solid 路径）；
+   - 透明 Stage 模式 renderBackground() 清 Scene FBO 为 (0,0,0,0)，由场景元素（plain-rect 等）在 Scene FBO 内绘制；
+   - 无需上传纹理/CanvasTexture，也无需新增 vendor 补丁；使用现有 3 个 plain-rect 渐变元素绘制
+     暖白底 + 两层径向光晕即可获得平滑渐变并真实进入 Scene FBO。
+   - 不采用 body CSS 充当运行时背景；CSS 仅作为 Stage 失败/Context Lost 的回退。
+2) 视觉层叠审计：
+   - 原 Stage `.glass-stage` z-index:1；Home 使用 .hero z1 + .home-body z2；其它业务页 `.page` 无定位/z-index（z auto），
+     若 Stage 绘制全屏不透明背景会盖住页面 DOM 内容；
+   - 方案：把业务 `.page` 设为 `position:relative; z-index:2`（不改变布局/内部层级），Stage 保持 z1 位于页面内容下方；
+     页面根容器透明，Stage 背景透过页面显示；页面自身的白色卡片/面板仍在 DOM 上层正常显示；
+   - 首页 S2-A/S2-C 卡片原各自注册的扁平 `#f4f6f3` plain-rect backdrop 会遮挡全局 Sunset Ivory 背景并让玻璃采样旧底色，
+     本轮在 HomeView 对两张卡片设置 `includeBackdrop:false`，由全局 Scene 背景（+ Hero 渐变）直接作为玻璃采样源；
+   - 使用 `git status`/源码确认无 KeepAlive；业务页面通过 `.page` 统一覆盖，后续新增业务页面若沿用 `.page` 自动继承。
+
+======================================================================
+二、实现结构
+======================================================================
+新增：
+  src/liquid-glass/adapter/global-sunset-ivory-background.js
+    - SUNSET_IVORY_OWNER_ID='global:sunset-ivory-background'
+    - SUNSET_IVORY_LAYER='scene'
+    - buildSunsetIvoryElements(width,height) → 3 个 plain-rect 元素（全视口 rect，scroll:false）：
+        1) global:sunset-ivory-background:base
+           plainRect.color = [245/255,245/255,240/255,1]  (#F5F5F0 暖白底，solid)
+        2) global:sunset-ivory-background:glow-top-right
+           radial gradient：center=[0.86,0.06]，radius=[0.92,0.60]
+           stops: 0 rgba(#F2D9B8, 0.42) → 0.52 rgba(#F7EDE0, 0.18) → 1 rgba(#F7EDE0, 0)
+        3) global:sunset-ivory-background:glow-bottom-left
+           radial gradient：center=[0.14,0.94]，radius=[0.96,0.68]
+           stops: 0 rgba(#E9C69D, 0.30) → 0.52 rgba(#F7EDE0, 0.14) → 1 rgba(#F7EDE0, 0)
+    - createSunsetIvoryBackgroundController(service)：
+        sync()：读取 service.getViewport().stageRect 的 width/height；首次 register(owner,{layer:'scene',elements})，
+                后续尺寸变化 update；register/update 返回 false 抛错并记录日志（不假装成功）；同尺寸跳过；
+        release()：仅在 GlassStage onBeforeUnmount（App 卸载）时 unregister，路由切换不调用；
+      资源所有权：元素全部为 Renderer 现有 plain-rect 绘制路径，无自建纹理/FBO，无生命周期释放问题。
+修改：
+  src/liquid-glass/components/GlassStage.vue
+    - onMounted：host.init → bindGlassStageService → syncGlobalBackground()（注册全局背景 owner）；
+      监听 window.resize + ResizeObserver(surfaceRef) 触发 sync（仅尺寸变化时更新背景 rect）；
+    - onBeforeUnmount：断开 observer/listener，在 host.dispose() 之前调用 backgroundController.release()
+      （此时 service 仍可用，正确 unregister 全局背景 owner），并向 service 解绑；
+    - 路由切换不触发 onMounted/onBeforeUnmount（Stage 在 App 根挂载一次）。
+  src/liquid-glass/adapter/use-glass-scene-card.js
+    - 新增可选 includeBackdrop（默认 true，保持既有调用兼容）；为 false 时不创建/注册 scene backdrop owner，
+      仅注册 glass-shape owner；buildElements 返回 backdrop:null；measure 中跳过 scene owner 注册/更新。
+  src/views/HomeView.vue
+    - quick-stats 与 next-card 的 useGlassSceneCard 设置 `includeBackdrop:false`，移除卡片扁平 backdrop 配置
+      （保留 glass-shape 参数、owners home:quick-stats:glass / home:next-card:glass 与 DOM 交互逻辑）。
+  src/styles/main.css
+    - :root 增加 --sunset-base #f5f5f0 / --sunset-ivory #f7ede0 / --sunset-apricot #f2d9b8 /
+      --sunset-champagne #e9c69d 与 --sunset-ivory-gradient（与 Scene 元素参数一致的 CSS 回退）；
+    - body 与 .app-shell 背景改为 Sunset Ivory CSS 渐变（background-attachment: fixed），替代原 #e7ece6/var(--bg)；
+      媒体查询同步更新；Stage 正常时其不透明 Scene 覆盖视口，CSS 仅作底层/失败回退；
+    - `.page { position: relative; z-index: 2; ... }` 使业务页面内容显示在全局 Stage(z1) 之上，页面根容器透明。
+未修改 vendor/ 与 VENDOR.md（无新增 vendor 补丁）；未新增 Canvas/Renderer/Context；未迁移新卡片/页面/TabBar。
+
+======================================================================
+三、注册表 / Scene 顺序与生命周期
+======================================================================
+首页（无预约）实测：
+  Registry owners（layerOrder→seq）：
+    global:sunset-ivory-background  layer=scene seq=1
+      els=[global:sunset-ivory-background:base,
+           global:sunset-ivory-background:glow-top-right,
+           global:sunset-ivory-background:glow-bottom-left]
+    home:hero:scene                 layer=scene seq=2  els=[linear, radial]
+    home:quick-stats:glass          layer=page-glass seq=3 els=[glass]
+  live.elementIds：
+    [global:sunset-ivory-background:base,
+     global:sunset-ivory-background:glow-top-right,
+     global:sunset-ivory-background:glow-bottom-left,
+     home:hero:scene:linear,
+     home:hero:scene:radial,
+     home:quick-stats:glass:glass]
+首页（测试注入预约）：
+  owners 增加 home:next-card:glass；elementIds 末尾为 home:next-card:glass:glass；
+  顺序始终为 全局背景(3) → Hero(2) → 玻璃卡片，背景位于 Scene 最底层。
+路由切换（Book / Mine / Login / Detail / CheckIn）：
+  owners 均为 [global:sunset-ivory-background:1]；elementIds 始终为 3 个 global 背景元素；
+  global owner seq=1 保持不变，说明页面 owner 注销/注册不影响背景 owner；
+  路由往返 5 次跟踪（真实点击首页↔立即选座↔底部首页）：
+    initial: owners [global:1, home:hero:2, home:quick-stats:glass:3], elements=6, firstEl=global:base
+    round1 book: owners [global:1], elements=3；home: owners [global:1, hero:4, qs:5], elements=6
+    round2 book: [global:1], elements=3；home: [global:1, hero:6, qs:7], elements=6
+    round3 book: [global:1], elements=3；home: [global:1, hero:8, qs:9], elements=6
+    round4 book: [global:1], elements=3；home: [global:1, hero:10, qs:11], elements=6
+    round5 book: [global:1], elements=3；home: [global:1, hero:12, qs:13], elements=6
+    每轮 sameStageCanvas=true, canvases=2(Stage+旧底栏过渡), status=ready, rendererCreated=1/disposed=0。
+  Console 全量 40 条中匹配 Feedback/GL_INVALID/Uncaught/TypeError/Vue warn/sunset-ivory = 0（仅 API 500）。
+应用卸载（含 backgroundController.release 在 host.dispose 前调用）：
+  unmountError=null；canvas 归零；GL 计数平衡（见 §七）。
+
+======================================================================
+四、Scene FBO 渐变与玻璃采样验证
+======================================================================
+1) 独立真实 Renderer（{alpha:true}，400×680，setElements(buildSunsetIvoryElements(400,680))，读 fboA）：
+   topRight(350,30)   = [244,234,219,255]  （右上暖杏色光晕）
+   topCenter(200,30)  = [245,242,234,255]
+   center(200,340)    = [245,243,238,255]
+   bottomLeft(30,650) = [242,233,219,255]  （左下香槟金光晕）
+   bottomCenter(200,650)=[245,241,234,255]
+   bottomRight(370,650)=[245,245,239,255]  （接近暖白底 #F5F5F0=245,245,240）
+   → 全部 alpha=255，Scene FBO 内为平滑暖白渐变（非纯色、非 CSS）。
+2) glass-shape 采样全局背景（独立真实 Renderer，背景 3 元素 + next-card glass-shape
+   independentBackdrop:false/blur8/refraction18,-28/surface α0.08）：
+   - 渲染 2 帧：fboA center=[245,244,238,255]，fboB(玻璃输出) center=[246,245,239,255]，
+     blur cache key = scene_test:glass_8_k（scene_ 前缀 = 内部 Scene FBO 路径）；
+   - 将 Scene 背景改为青绿色后重新 setElements+render：sceneContentVersion 1→2，
+     fboB center 变为 [32,140,128,255] → 玻璃确实折射/采样 Scene 背景并随背景变化。
+3) 实际页面像素（403×680 截图）：
+   - 无预约首页（sunset-ivory-home.png）：Hero 下方纯背景
+     (5,380)=(246,245,239)、(5,450)=(245,242,235)、(5,560)=(244,238,227)；
+     quick-stats 顶部重叠区 (60,310)=(220,234,232)（Hero 折射）、下部 (60,360)=(254,253,253)；
+     Hero (60,100)=(16,135,124) 保持。
+   - 路由返回并注入预约（sunset-ivory-route-return.png）：
+     (20,450)=(246,243,236)，next-card 中心 (250,430)=(246,245,240)，内 (100,450)=(246,243,236)，
+     下边缘高光 (200,464)=(255,255,255)；玻璃颜色由 S2-C 的偏冷 (245,247,244) 变为暖色 (246,245,240)，
+     与全局暖背景一致 → 卡片玻璃实际采样 Sunset Ivory Scene 背景。
+   - Book（sunset-ivory-book.png）：纯背景 (5,200)=(242,242,237)、(5,400)=(241,241,234)；
+   - Mine（sunset-ivory-mine.png）：纯背景 (5,180)=(243,243,238)、(5,420)=(245,243,237)；
+   - Login（sunset-ivory-login.png）：背景 (10,100)=(245,245,239)、(10,600)=(242,234,222)、
+     (200,40)=(245,242,233)、(200,620)=(245,242,234)。
+   → 四个业务页面背景视觉语言一致（暖白底 + 右上/左下柔和暖光），无页面回退到纯白/默认灰。
+4) 卡片局部 backdrop 移除：S2-A quick-stats 与 S2-C next-card 不再注册 home:*:scene backdrop；
+   Scene FBO 中卡片后方直接是全局 Sunset Ivory（Hero 区域为 Hero 渐变），玻璃采样真实 Scene。
+
+======================================================================
+五、页面/路由/滚动/尺寸验证
+======================================================================
+1) 业务路由覆盖：
+   - Home (#/)：page.home，owners global:1 + hero:2 + qs:3，attrs hero/quick-stats on，Hero 绿色渐变保留；
+   - Book (#/book)：page.book，owners [global:1]，canvases=2（旧底栏仍在），page z=2，内容/面板/吸底条正常；
+   - Mine (#/mine，测试 token)：page.mine，owners [global:1]，内容/卡片正常；
+   - Login (#/login，清除 token)：page.login，owners [global:1]，canvases=1（hideTab 无旧底栏），登录卡片正常；
+   - 其它业务路由：Detail (#/reservation/qa-next-1，测试 token)、CheckIn (#/checkin?seat=A01，测试 token)：
+     owners 均为 [global:1]，firstEl=global:base，page z=2，Stage ready，页面正常渲染。
+   - P0 Lab 路由未修改/未受影响；未将 Sunset Ivory 引入实验页逻辑。
+2) 页面切换无闪白/无背景 owner 重建：Stage 单例不卸载；background owner 在所有路由持续存在 seq1；
+   截图显示各页面背景一致。
+3) 滚动：临时插入 500px spacer，window.scrollTo(0,150)：
+   Host/live scrollY=150，contentHeight 680→1132；global owner 仍为 seq1，elementIds firstEl=global:base；
+   背景元素 scroll:false（视口固定，只绘制一次全视口矩形，无随内容高度重复/接缝）；
+   页面内容随滚动移动（.page top=-150，hero top=-150），背景保持视口固定，无元素表重建（背景 owner 未重新注册）。
+   移除 spacer 后 scrollY=0、contentHeight=680 恢复。
+4) Resize / DPR（Emulation 390×844@DPR2）：
+   hostDpr=2，canvas/FBO=[780,1688]，css=[390,844]，rendererResizeCalls=2，dprChangeEvents=1；
+   global owner seq=1 保持；背景 controller 按新 stage 尺寸 update（背景仍为 firstEl，elementCount=6，
+   version/setEl 因尺寸重测递增；updateCalls=32）；hero/quick-stats attrs=on；清除 Emulation 重载恢复。
+
+======================================================================
+六、异常回退
+======================================================================
+1) Stage 初始化失败（注入仅 #glass-stage getContext('webgl')→null，测试后移除）：
+   - Stage status=failed(phase=renderer, 'WebGL not supported')，canvasAttached=false，owners=0，
+     canvases=['glass-tabbar-canvas']（旧底栏保留）；
+   - body 与 .app-shell computed background-image = Sunset Ivory radial/linear CSS 回退（与 Scene 参数一致）；
+   - Hero 恢复 CSS 绿色渐变；quick-stats 恢复白底+原阴影；DOM 布局/文字/按钮正常；
+   - 截图 migration-docs/qa/sunset-ivory-fallback.png；像素：bottomLeft(30,600)=(242,233,219)、
+     bottomRight(370,600)=(245,244,239)（暖色 CSS 渐变存在，无纯白/黑屏）。
+2) WebGL Context Lost（#glass-stage loseContext）：
+   before owners=[global:1, home:hero:2, home:quick-stats:glass:3]；
+   after：status=context-lost，phase=context-lost，contextLost=true，canvasAttached=false，
+   rendererDisposed=1，canvasRemoved=1；canvases=['glass-tabbar-canvas']；
+   body/.app-shell CSS Sunset Ivory 回退生效；attrs hero/qs=null，Hero CSS 渐变、quick-stats 白底恢复；
+   旧底栏 canvas 正常。无自动重复注册背景（无 rebuild/无二次 register）。
+3) 清理：应用卸载时 GlassStage 先在 host.dispose() 前调用 backgroundController.release() 注销 global owner
+   （service 仍可用）；若失败态已 unavailable 则释放标记并交由 Host 销毁；重新加载页面仅有一个 global owner（seq1）。
+
+======================================================================
+七、资源与性能
+======================================================================
+- 页面 DOM canvas：2（Stage #glass-stage + 旧底栏 glass-tabbar-canvas 过渡实现；Login/CheckIn/Detail 等
+  hideTab 路由为 1）。本轮未创建/迁移 TabBar，未新增 canvas。
+- 全局 WebGL Stage：Canvas=1，WebGL Context=1，Renderer=1，Host=1（路由全程同一节点 identity，rendererCreated=1/disposed=0）。
+- 业务首页 owners=3（无预约）/4（有 next-card）；Scene 元素=6/7（global 3 + hero 2 + 玻璃 0/1 或 2）。
+- Program：19/19 linked。
+- 背景无自建纹理/无纹理上传：GL 计数（无预约首页，应用加载→卸载）
+  texture 44/44、framebuffer 38/38、program 40/40、buffer 2/2（净差 0）；与 S2-B 相同，无背景纹理泄漏。
+- 空闲：静置 1000ms requestAnimationFrame 增量 0；needsRedraw=false、rafId=null、animRafId=null；
+  useBlurCache=true（未修改缓存策略）。
+
+======================================================================
+八、构建
+======================================================================
+npm run build：成功；139 modules transformed
+  dist/index.html                   0.63 kB │ gzip:   0.43 kB
+  dist/assets/index-DwelMnfx.css   31.01 kB │ gzip:   6.66 kB
+  dist/assets/index-BqoOoTqQ.js   496.75 kB │ gzip: 152.09 kB
+  唯一警告：vendor/renderer/index.ts "use client" directive ignored（既有）
+
+======================================================================
+九、已知限制 / 未验证
+======================================================================
+- 旧底栏 P1 过渡 canvas 仍独立存在（Tab 路由 DOM canvas 总数为 2；Stage 仍为单 Canvas/Renderer/Context）；
+  彻底单 Canvas 需 S3 迁移 TabBar，本轮按任务禁止不做。
+- 背景为视口固定（scroll:false），滚动时保持固定不随内容滚动；符合“无接缝、无重复”要求。
+- 背景渐变用 3 个 plain-rect（S2-B 已存在的 gradient Shader）实现，未新增纹理/FBO；不需要额外资源释放逻辑。
+- 本地无后端/未登录：Mine/Detail/CheckIn 截图使用 localStorage 测试 token，相关 API 500 显示空态/错误态，
+  不影响背景与布局验证；S2-C next-card 截图通过动态注入预约数据。
+- 真机 / iOS Safari、软键盘、地址栏、显存/性能、实际 GPU 渐变观感未验证（[待真机验证]）。
+- 既有遗留：Stage 失败后 Host 内 Registry 条目残留（无 GL 资源泄漏，重载恢复）。

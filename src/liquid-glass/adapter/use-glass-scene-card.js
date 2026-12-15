@@ -52,6 +52,7 @@ export function useGlassSceneCard(elRef, options = {}) {
   const sceneLayer = options.sceneLayer || 'scene'
   const backdropColor = options.backdropColor || [244 / 255, 246 / 255, 243 / 255, 1]
   const backdropPadding = options.backdropPadding ?? 8
+  const includeBackdrop = options.includeBackdrop !== false
   const cornerRadius = options.cornerRadius ?? 16
   const surfaceColor = options.surfaceColor
     ? [...options.surfaceColor]
@@ -86,7 +87,7 @@ export function useGlassSceneCard(elRef, options = {}) {
     let backdropTop = y - backdropPadding
     const backdropBottom = y + h + backdropPadding
     let backdropClippedTop = false
-    if (typeof options.backdropTopBoundary === 'function') {
+    if (includeBackdrop && typeof options.backdropTopBoundary === 'function') {
       const boundary = options.backdropTopBoundary(viewport)
       if (Number.isFinite(boundary) && boundary > backdropTop) {
         backdropTop = Math.min(boundary, backdropBottom - 1)
@@ -95,42 +96,44 @@ export function useGlassSceneCard(elRef, options = {}) {
     }
     const backdropCornerRadius = cornerRadius + backdropPadding
 
-    const backdrop = {
-      id: `${sceneOwnerId}:backdrop`,
-      kind: 'plain-rect',
-      rect: {
-        x: x - backdropPadding,
-        y: backdropTop,
-        w: w + backdropPadding * 2,
-        h: Math.max(1, backdropBottom - backdropTop),
-      },
-      cornerRadius: backdropCornerRadius,
-      refractionHeight: 0,
-      refractionAmount: 0,
-      depthEffect: false,
-      chromaticAberration: false,
-      blurRadius: 0,
-      saturation: 1,
-      brightness: 0,
-      contrast: 1,
-      tintColor: [0, 0, 0, 0],
-      surfaceColor: [0, 0, 0, 0],
-      highlight: null,
-      outerShadow: null,
-      innerShadow: null,
-      label: '',
-      labelColor: [0, 0, 0, 1],
-      showChevron: false,
-      isInteractive: false,
-      scroll: true,
-      independentBackdrop: false,
-      plainRect: {
-        color: backdropColor,
-        ...(backdropClippedTop
-          ? { cornerRadii: [0, 0, backdropCornerRadius, backdropCornerRadius] }
-          : {}),
-      },
-    }
+    const backdrop = includeBackdrop
+      ? {
+          id: `${sceneOwnerId}:backdrop`,
+          kind: 'plain-rect',
+          rect: {
+            x: x - backdropPadding,
+            y: backdropTop,
+            w: w + backdropPadding * 2,
+            h: Math.max(1, backdropBottom - backdropTop),
+          },
+          cornerRadius: backdropCornerRadius,
+          refractionHeight: 0,
+          refractionAmount: 0,
+          depthEffect: false,
+          chromaticAberration: false,
+          blurRadius: 0,
+          saturation: 1,
+          brightness: 0,
+          contrast: 1,
+          tintColor: [0, 0, 0, 0],
+          surfaceColor: [0, 0, 0, 0],
+          highlight: null,
+          outerShadow: null,
+          innerShadow: null,
+          label: '',
+          labelColor: [0, 0, 0, 1],
+          showChevron: false,
+          isInteractive: false,
+          scroll: true,
+          independentBackdrop: false,
+          plainRect: {
+            color: backdropColor,
+            ...(backdropClippedTop
+              ? { cornerRadii: [0, 0, backdropCornerRadius, backdropCornerRadius] }
+              : {}),
+          },
+        }
+      : null
 
     const glass = {
       id: `${glassOwnerId}:glass`,
@@ -190,11 +193,13 @@ export function useGlassSceneCard(elRef, options = {}) {
     if (!(rect.width > 0) || !(rect.height > 0)) return
     const { backdrop, glass } = buildElements(viewport, rect)
     try {
-      if (!sceneRegistered) {
-        registerOwner(sceneOwnerId, sceneLayer, backdrop)
-        sceneRegistered = true
-      } else {
-        updateOwner(sceneOwnerId, backdrop)
+      if (includeBackdrop) {
+        if (!sceneRegistered) {
+          registerOwner(sceneOwnerId, sceneLayer, backdrop)
+          sceneRegistered = true
+        } else {
+          updateOwner(sceneOwnerId, backdrop)
+        }
       }
       if (!glassRegistered) {
         registerOwner(glassOwnerId, glassLayer, glass)

@@ -12,6 +12,17 @@
   --danger: #c0443c;
   --shadow: 0 10px 30px rgba(20, 42, 35, 0.07);
   --radius: 16px;
+
+  /* Sunset Ivory (日落鱼肚白) global background palette. The live background
+     is rendered by the global WebGL Stage (Scene FBO); this CSS gradient is
+     the matching DOM fallback when the Stage is unavailable. */
+  --sunset-base: #f5f5f0;
+  --sunset-ivory: #f7ede0;
+  --sunset-apricot: #f2d9b8;
+  --sunset-champagne: #e9c69d;
+  --sunset-ivory-gradient:
+    radial-gradient(92% 60% at 86% 6%, rgba(242, 217, 184, 0.42) 0%, rgba(247, 237, 224, 0.18) 52%, rgba(247, 237, 224, 0) 100%),
+    radial-gradient(96% 68% at 14% 94%, rgba(233, 198, 157, 0.3) 0%, rgba(247, 237, 224, 0.14) 52%, rgba(247, 237, 224, 0) 100%);
 }
 
 * {
@@ -32,7 +43,9 @@ body {
   font-size: 15px;
   line-height: 1.5;
   color: var(--ink);
-  background: #e7ece6;
+  background-color: var(--sunset-base);
+  background-image: var(--sunset-ivory-gradient);
+  background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
 }
@@ -76,13 +89,16 @@ ul {
   min-height: 100dvh;
   margin: 0 auto;
   overflow-x: hidden;
-  background: var(--bg);
+  background-color: var(--sunset-base);
+  background-image: var(--sunset-ivory-gradient);
+  background-attachment: fixed;
   box-shadow: 0 0 60px rgba(16, 45, 36, 0.12);
 }
 
 @media (max-width: 520px) {
   body {
-    background: var(--bg);
+    background-color: var(--sunset-base);
+    background-image: var(--sunset-ivory-gradient);
   }
 
   .app-shell {
@@ -90,7 +106,13 @@ ul {
   }
 }
 
+/* Business pages sit above the global transparent Stage (z-index:1) so DOM
+   text/cards remain interactive while the Stage paints the Sunset Ivory
+   background and glass surfaces underneath. Page wrappers stay transparent so
+   the Scene background shows through. */
 .page {
+  position: relative;
+  z-index: 2;
   padding-bottom: calc(88px + env(safe-area-inset-bottom));
 }
 

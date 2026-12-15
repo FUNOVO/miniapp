@@ -6,6 +6,7 @@ import {
   unbindGlassStageService,
   updateGlassStageServiceStatus,
 } from '../host/glass-stage-service.js'
+import { createSunsetIvoryBackgroundController } from '../adapter/global-sunset-ivory-background.js'
 
 const props = defineProps({
   /** Stable service object provided by App.vue; never contains renderer/gl. */
@@ -26,6 +27,16 @@ const failurePhase = ref(null)
 const visible = ref(false)
 
 let host = null
+let backgroundController = null
+let backgroundResizeObserver = null
+let backgroundResizeHandler = null
+
+function syncGlobalBackground() {
+  if (!backgroundController) {
+    backgroundController = createSunsetIvoryBackgroundController(props.service)
+  }
+  backgroundController.sync()
+}
 
 function publishProbe() {
   if (!import.meta.env.DEV || !host) return
@@ -78,6 +89,18 @@ onMounted(() => {
     host.init()
     // Bind only the restricted facade; renderer/gl are never passed out.
     bindGlassStageService(props.service, host)
+    // Global Sunset Ivory background: app-level persistent owner in the Scene.
+    // Registered once here (before route content mounts) and kept across route
+    // switches; only viewport size changes update its rect.
+    syncGlobalBackground()
+    backgroundResizeHandler = () => syncGlobalBackground()
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', backgroundResizeHandler, false)
+    }
+    if (typeof ResizeObserver !== 'undefined' && surfaceRef.value) {
+      backgroundResizeObserver = new ResizeObserver(() => syncGlobalBackground())
+      backgroundResizeObserver.observe(surfaceRef.value)
+    }
     publishProbe()
   } catch (err) {
     // Host.init() never throws, but the Stage must stay safe even if it did:
@@ -94,8 +117,23 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (backgroundResizeObserver) {
+    backgroundResizeObserver.disconnect()
+    backgroundResizeObserver = null
+  }
+  if (backgroundResizeHandler && typeof window !== 'undefined') {
+    window.removeEventListener('resize', backgroundResizeHandler, false)
+    backgroundResizeHandler = null
+  }
   if (host) {
     let snap = null
+    // Unregister the global background owner while the service is still bound
+    // (before host.dispose() makes it unavailable). Route switches never reach
+    // this path, so the owner stays registered for the app lifetime.
+    if (backgroundController) {
+      backgroundController.release()
+      backgroundController = null
+    }
     try {
       snap = host.dispose()
       if (import.meta.env.DEV) {
