@@ -110,63 +110,54 @@ useGlassHeroBackground(heroRef, { ownerId: 'home:hero:scene' })
 // (ownerId `home:quick-stats:*`). The DOM keeps the numbers/labels; the
 // background + shadow are handed over to the renderer while the card is
 // registered, and the original CSS card comes back if the stage is unavailable.
+// Home only. Keep the two lenses on the shared Hero / Sunset Ivory scene.
+const clearGlass = {
+  includeBackdrop: false,
+  depthEffect: true,
+  chromaticAberration: false,
+  blurRadius: 5,
+}
+const rimLight = {
+  mode: 0,
+  color: [1, 1, 1],
+  angle: (55 * Math.PI) / 180,
+}
+const softShadow = {
+  radius: 18,
+  offsetX: 0,
+  color: [20 / 255, 42 / 255, 35 / 255],
+}
+
 const quickStatsRef = ref(null)
 useGlassSceneCard(quickStatsRef, {
+  ...clearGlass,
   sceneOwnerId: 'home:quick-stats:scene',
   glassOwnerId: 'home:quick-stats:glass',
   cornerRadius: 18,
-  // Global Sunset Ivory background now owns the Scene backdrop for the whole
-  // app (including the Hero gradient at the top of Home). Drop the card's own
-  // flat #f4f6f3 backdrop so the glass refracts the real global Scene
-  // background (Hero gradient in the 30px overlap, Sunset Ivory below).
-  includeBackdrop: false,
+  surfaceColor: [1, 1, 1, 0.045],
+  refractionHeight: 24,
+  refractionAmount: -40,
+  saturation: 1.25,
+  highlight: { ...rimLight, falloff: 1.6, alpha: 0.47, widthDp: 0.75 },
+  outerShadow: { ...softShadow, alpha: 0.14, offsetY: 5 },
+  innerShadow: { radius: 9, alpha: 0.12, offsetX: 0, offsetY: 1 },
 })
 
-// S2-C: second real card — the conditional "下一场" reservation card
-// (`.next-card.card`). Its visual surface uses the upstream `glass-shape`
-// optical pipeline (real refraction / blur / saturation / depth / rim
-// highlight) sampling the internal Scene FBO; the DOM keeps all text/tag/
-// chevron/click behavior. The flat page background is registered as the
-// scene backdrop (upstream glass samples the Scene FBO).
+// The shorter reservation lens sits entirely over warm ivory. A faint cool
+// surface separates it from the scene without adding a white fill.
 const nextCardRef = ref(null)
 useGlassSceneCard(nextCardRef, {
+  ...clearGlass,
   sceneOwnerId: 'home:next-card:scene',
   glassOwnerId: 'home:next-card:glass',
   cornerRadius: 16,
-  // The persistent global Sunset Ivory Scene background is already behind
-  // this card; no card-local flat backdrop is needed.
-  includeBackdrop: false,
-  // High-transparency material inspired by the upstream Dialog card:
-  // transparent surface (not opaque white), genuine lens refraction, moderate
-  // blur/vibrancy/depth, plain white rim highlight and soft inner/outer shadow.
-  // NOTE: the Home page background behind this card is a flat #f4f6f3 surface;
-  // keep brightness neutral so contrast/colorControls don't clip the light
-  // backdrop to pure white (the glass should stay see-through, not milky).
-  surfaceColor: [1, 1, 1, 0.08],
-  refractionHeight: 18,
-  refractionAmount: -28,
-  blurRadius: 8,
-  saturation: 1.15,
-  brightness: 0,
-  contrast: 1,
-  depthEffect: true,
-  chromaticAberration: true,
-  highlight: {
-    mode: 2,
-    color: [1, 1, 1],
-    angle: Math.PI / 4,
-    falloff: 1,
-    alpha: 0.55,
-    widthDp: 0.6,
-  },
-  outerShadow: {
-    radius: 26,
-    alpha: 0.12,
-    offsetX: 0,
-    offsetY: 8,
-    color: [20 / 255, 42 / 255, 35 / 255],
-  },
-  innerShadow: { radius: 10, alpha: 0.08, offsetX: 0, offsetY: 1 },
+  surfaceColor: [0.38, 0.65, 0.62, 0.03],
+  refractionHeight: 21,
+  refractionAmount: -34,
+  saturation: 1.16,
+  highlight: { ...rimLight, falloff: 2, alpha: 0.25, widthDp: 0.8 },
+  outerShadow: { ...softShadow, alpha: 0.16, offsetY: 6 },
+  innerShadow: { radius: 9, alpha: 0.15, offsetX: 0, offsetY: 1 },
 })
 </script>
 
@@ -457,6 +448,11 @@ useGlassSceneCard(nextCardRef, {
   font-size: 20px;
   font-weight: 700;
   color: var(--primary);
+}
+
+.quick-stats[data-glass-scene='on'] b {
+  color: #062d29;
+  text-shadow: 0 1px 3px rgba(255, 255, 255, 0.55);
 }
 
 .quick-stats span {

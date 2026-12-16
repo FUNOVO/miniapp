@@ -1,0 +1,23 @@
+S3-A 2026-12-16 · 基线 793e515
+Windows 无头 Edge，Playwright，现有 Vite 5173。390×844 DPR 2。API 拦截返回 500，临时测试身份，首页注入 A01 下一场测试预约，返回时再次注入。未写后端。
+测试期在浏览器响应中给现有 Renderer 增加引用，包装 GL create/delete 及 rAF。未创建额外 Renderer。原图先于源码修改。
+s3-a-scene.png 在当前表中暂去两块 glass-shape 并隐藏对应 DOM，保留背景、Hero 和其余 DOM。A/B/C、D/E 在同场景替换两份玻璃配置。具体数值见 21 号文档。
+基线与最终全页、局部截图分别为 before/after、-stats、-next。最终图来自实际 Vue 配置。
+
+正常首屏含预约共 9 元素，背景 3 + Hero 2 + 卡片 2 + 底栏 2。GL error 0。Texture 31、Framebuffer 23。
+缓存独立复测：useBlurCache=true；清缓存后设 needsRedraw 和 allDirty，调用 render，记录缓存 get 和 _blurCacheMissesThisFrame。
+冷帧 0 hit / 3 miss，约 3.6ms；同配置重绘 3 hit / 0 miss，约 0.3ms。仅一次 JS 调用计时，非 GPU 完成时间。
+统计 blur 5→7，2 hit / 1 miss，新增 scene_home:quick-stats:glass:glass_7_k；恢复 5 后 3 hit / 0 miss，旧 5 键可复用。对照深度关闭图确认材质变化可见。
+临时撑高页面，scrollY=140，Renderer scrollY=140，sceneScrollChangedThisFrame=true，3 miss，GL 0，见 s3-a-scroll.png。
+Home → Book → Home → Mine → Home 通过 DOM tap 连续五轮；Book/Mine 均 5 元素，目标 1/2，返回含预约 9 元素、目标 0。见 s3-a-return.png。
+五轮首页 Texture 创建/删除 280/214、549/483、822/756、1092/1026、1361/1295，存活均 66。
+Framebuffer 56/29、84/57、112/85、140/113、168/141，存活均 27。静置 1000ms rAF 增量 0。
+窗口及 DPR 变化后卸载，Texture 1411/1411，Framebuffer 197/197，两个 rAF ID 均 null，Canvas 0。正常采样 GL 0，未观察到 feedback loop 或 GL_INVALID_OPERATION。
+Stage 初始化故障注入 getContext 返回 null，Canvas 0，Hero CSS 渐变，两卡白底，激活标记清空。正常与失败态点击预约均到 #/reservation/s3a。见 s3-a-fallback.png。
+
+尺寸复测采用 CDP Page.captureScreenshot。混用 Playwright 截图与 CDP override 会在截图时重设视口，记录到 DOM 390×844、Renderer 尚为 430×800 的中间帧，已排除。
+仅改宽高到 430×800 DPR2，Renderer 860×1600，统计宽 398，见 s3-a-native-window.png。
+同尺寸仅模拟 DPR 2→1，截图输出 430×800，但 Renderer 仍报告 DPR2，未确认仅 DPR 变化能触发同步，见 s3-a-native-dpr.png。
+从初始尺寸同步改到 430×800 DPR1，Renderer 430×800，两卡对齐。此时 Dock 选中区变深绿，选中文字对比不足。
+测试拦截 HomeView setup 换回 git show 793e515 的两份卡片配置，确认统计表面 .86，复现相同现象。见 s3-a-native-combined.png 和 s3-a-native-baseline.png。仅切换材质配置，未切换仓库。未定位 Dock 根因。
+真实 iOS/Android、真实 API、多机型色彩和显存峰值未测。npm run build 通过，137 modules，JS 496.06 kB gzip 152.12 kB，既有 use client 警告。
