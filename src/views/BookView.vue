@@ -702,7 +702,7 @@ async function submit() {
 
 .book-bar {
   position: fixed;
-  bottom: calc(66px + env(safe-area-inset-bottom));
+  bottom: calc(66px + env(safe-area-inset-bottom) + var(--dock-reserve, 0px));
   left: 50%;
   z-index: 90;
   display: flex;

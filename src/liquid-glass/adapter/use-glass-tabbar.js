@@ -83,8 +83,8 @@ function buildTabBarElements(geom) {
     contrast: 1,
     tintColor: [0, 0, 0, 0],
     surfaceColor: [0.98, 0.98, 0.98, 0.4],
-    highlight: { ...HIGHLIGHT, color: [...HIGHLIGHT.color] },
-    outerShadow: { ...OUTER_SHADOW, color: [...OUTER_SHADOW.color] },
+    highlight: { ...HIGHLIGHT, alpha: 0.78, widthDp: 0.85, color: [...HIGHLIGHT.color] },
+    outerShadow: { radius: 13, alpha: 0.22, offsetX: 0, offsetY: 3, color: [0.12, 0.18, 0.16] },
     innerShadow: null,
     label: '',
     labelColor: [0, 0, 0, 1],
@@ -161,6 +161,7 @@ export function useGlassStageTabBar(navEl, selectedIndex) {
     active.value = false
     pending.value = false
     shell?.style.removeProperty('--tabbar-clip')
+    shell?.style.removeProperty('--dock-reserve')
     synced = null
     lastGeometry = ''
     if (!registered) return
@@ -218,6 +219,7 @@ export function useGlassStageTabBar(navEl, selectedIndex) {
         }
         sync()
         if (registered) {
+          shell.style.setProperty('--dock-reserve', 'var(--dock-lift)')
           active.value = true
           pending.value = false
           clipPage()
@@ -237,6 +239,7 @@ export function useGlassStageTabBar(navEl, selectedIndex) {
       observer = new ResizeObserver(measure)
       observer.observe(navEl.value, { box: 'border-box' })
       observer.observe(navEl.value.querySelector('.tab'))
+      observer.observe(navEl.value.querySelector('.safe-inset'))
     }
     window.addEventListener('resize', measure)
     window.visualViewport?.addEventListener('resize', measure)

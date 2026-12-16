@@ -23,6 +23,7 @@ const { active: glassEnabled, pending } = useGlassStageTabBar(navEl, selectedInd
 
 <template>
   <nav ref="navEl" class="tabbar" :class="{ 'tabbar--glass': glassEnabled, 'tabbar--pending': pending }">
+    <span class="safe-inset" aria-hidden="true"></span>
     <router-link
       v-for="tab in tabs"
       :key="tab.name"
@@ -57,10 +58,20 @@ const { active: glassEnabled, pending } = useGlassStageTabBar(navEl, selectedInd
    the canvas under it shows through. Horizontal padding 40px == glassX (36 +
    GLASS_PAD 4) so measured tab rects align with the glass content area.
    Remove this class (glassEnabled=false) to roll back completely. */
+/* A position-only inset change does not resize the fixed nav itself. */
+.safe-inset {
+  position: absolute;
+  width: 0;
+  height: env(safe-area-inset-bottom, 0px);
+  pointer-events: none;
+}
+
 .tabbar--pending,
 .tabbar--glass {
-  padding-left: 40px;
-  padding-right: 40px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + var(--dock-lift));
+  height: 64px;
+  padding: 6px 40px;
+  border-top: 0;
 }
 
 .tabbar--glass {

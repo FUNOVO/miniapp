@@ -83,6 +83,7 @@ ul {
 }
 
 .app-shell {
+  --dock-lift: 12px;
   position: relative;
   width: 100%;
   max-width: 460px;
@@ -113,7 +114,7 @@ ul {
 .page {
   position: relative;
   z-index: 2;
-  padding-bottom: calc(88px + env(safe-area-inset-bottom));
+  padding-bottom: calc(88px + env(safe-area-inset-bottom) + var(--dock-reserve, 0px));
 }
 
 /* The fixed TabBar lives in the Stage below DOM content. */
@@ -122,7 +123,7 @@ ul {
 }
 
 .page.book {
-  padding-bottom: calc(166px + env(safe-area-inset-bottom));
+  padding-bottom: calc(166px + env(safe-area-inset-bottom) + var(--dock-reserve, 0px));
 }
 
 /* ---------- 通用按钮 ---------- */
