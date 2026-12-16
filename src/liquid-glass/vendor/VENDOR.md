@@ -293,3 +293,7 @@ S1 阶段通读 `worklog.md`（418 行）后，与纹理 / FBO / Shader 相关�
 3. 若上游修改了 `methods-wallpaper.ts`：先还原为上游新版，再按 §3.1 重新应用 M2 补丁（`VENDOR-PATCH-S2.diff` 为参考），确保 `loadWallpaper` 行为不变、`loadWallpaperFromSource` 保留宽高校验与职责边界。
 4. 重跑 P0 验收门（`migration-docs/06-p0-validation-plan.md` §9）后再进入下一阶段。
 5. 任何新增本地补丁都必须先登记到本文件 §3，不得静默修改。
+
+## S3 · 2026-12-16
+
+S3 透明 Stage 的底栏阴影和指示器暗色覆盖使用 blendFuncSeparate。RGB 保持原混合，Alpha 用 ONE / ONE_MINUS_SRC_ALPHA 保留场景覆盖率，避免底层 CSS 透出冲淡选中反馈。见 VENDOR-PATCH-S3.diff 和累计 diff。

@@ -658,3 +658,7 @@
 | 异常回退 | Stage 初始化失败与 Context Lost：canvas 移除、CSS Sunset Ivory 生效、Hero/卡片 DOM 回退正常、旧底栏正常；无重复注册背景 |
 | 资源 | 无新增 GL 资源；卸载 texture 44/44、framebuffer 38/38、program 40/40、buffer 2/2；空闲 rAF 0；useBlurCache=true |
 | 已知限制 | 旧底栏 P1 过渡 canvas 仍在（非 S3 范围，总 DOM canvas=2）；真机/iOS/性能未验证；Mine/Detail/CheckIn QA 使用本地测试 token（API 500 空态） |
+
+## S3 · 2026-12-16
+
+S3 已消除生产双 Renderer。R-21、R-26、R-31 与透明路由返回复测通过。底栏在场时提高冷帧模糊预算，需真机评估多玻璃 GPU 成本和 DOM 裁切。Context Lost 仍有非底栏 Registry 条目残留。详见 [S3 QA](qa/s3-tabbar-global-stage-tests.txt)。

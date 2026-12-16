@@ -28,7 +28,7 @@ provide(GLASS_STAGE_SERVICE, stageService)
   <div class="app-shell">
     <GlassStage v-if="glassStageEnabled" :service="stageService" />
     <router-view />
-    <TabBar v-if="!route.meta.hideTab" />
+    <TabBar v-if="route.name && !route.meta.hideTab" />
     <ToastHost />
   </div>
 </template>

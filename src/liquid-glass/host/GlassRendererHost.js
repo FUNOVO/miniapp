@@ -329,6 +329,15 @@ export class GlassRendererHost {
     return this.#registry.unregister(ownerId)
   }
 
+  selectTab(index) {
+    const s = this.#s
+    if (!s.initialized || s.failed || s.disposed || !Number.isInteger(index)) return false
+    const tabs = s.registryAppliedElements.find(el => el.isBottomTabContainer?.groupId === 'tabbar')
+    if (!tabs || index < 0 || index >= tabs.isBottomTabContainer.tabsCount) return false
+    s.renderer.setTabSelected('tabbar', index, tabs.isBottomTabContainer.tabsCount)
+    return true
+  }
+
   getRegistrySnapshot() {
     return this.#registry.getSnapshot()
   }
@@ -546,6 +555,11 @@ export class GlassRendererHost {
         }
       }
 
+      // Budget one cold blur per current glass (two Home cards + capsule at most).
+      // Keep the vendor default on routes without the fixed tabs.
+      r.blurCacheMissesPerFrame = plan.elements.some(el => el.isBottomTabContainer)
+        ? Math.max(1, plan.elements.filter(el => el.kind === 'glass-shape' && el.blurRadius > 0).length)
+        : 1
       s.registryAppliedElements = plan.elements.slice()
       s.counters.registryCommitted += 1
       return { ok: true, applied: true }
@@ -887,6 +901,9 @@ export class GlassRendererHost {
     //    disposal block canvas removal / Stage fallback.
     if (s.renderer) {
       const r = s.renderer
+      // A lost context prevents the normal Registry removal commit.
+      if (r.toggleStates?.has('tabbar')) r.removeToggleGroup('tabbar')
+      this.#registry.unregister('global:tabbar')
       s.counters.rendererDisposeCalls += 1
       try {
         r.dispose()

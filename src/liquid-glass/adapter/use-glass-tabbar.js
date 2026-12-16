@@ -1,14 +1,8 @@
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { createRendererHost } from './renderer-host.js'
+import { inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { GLASS_STAGE_SERVICE } from '../host/glass-stage-service.js'
 
-// P1-1: static liquid-glass tab bar.
-// Geometry follows upstream catalog/build-bottom-tabs.ts (floating capsule,
-// TABS_PAD = 36, container 64, glass 56, GLASS_PAD 4) with one local addition:
-// the canvas reserves HEADROOM px above the bar for the indicator's press
-// overflow (indicator can reach ~78-94px vs the ~64px container).
-
-export const HEADROOM = 16
-export const TABBAR_GROUP_ID = 'tabbar'
+const OWNER = 'global:tabbar'
+const TABBAR_GROUP_ID = 'tabbar'
 
 const TABS_PAD = 36
 const GLASS_PAD = 4
@@ -38,23 +32,19 @@ function round2(v) {
   return Math.round(v * 100) / 100
 }
 
-/**
- * Compute canvas-local CSS-px geometry from MEASURED DOM rects.
- * layout = { bar: {left,top,width,height}, tabs: [{left,top,width,height}] }
- * Never hard-code the viewport/bar width.
- */
-export function computeTabBarGeometry(layout) {
-  const barW = layout.bar.width
-  const barH = layout.bar.height
-  const containerY = HEADROOM + Math.max(0, Math.round((barH - CONTAINER_H) / 2))
+// Fixed CSS pixels relative to Stage. The measured link excludes safe-area padding.
+function computeTabBarGeometry(nav, tab, stage) {
+  const barW = nav.width
+  const left = nav.left - stage.left
+  const containerY = Math.round(tab.top + tab.height / 2 - stage.top - CONTAINER_H / 2)
   const container = {
-    x: TABS_PAD,
+    x: left + TABS_PAD,
     y: containerY,
     w: barW - 2 * TABS_PAD,
     h: CONTAINER_H,
   }
   const glass = {
-    x: TABS_PAD + GLASS_PAD,
+    x: left + TABS_PAD + GLASS_PAD,
     y: containerY + GLASS_PAD,
     w: barW - 2 * (TABS_PAD + GLASS_PAD),
     h: GLASS_H,
@@ -62,15 +52,11 @@ export function computeTabBarGeometry(layout) {
 
   // Align the indicator with the FIRST REAL DOM TAB (measured), not with a
   // formula — the DOM tab is the source of truth for horizontal alignment.
-  const tab0 = layout.tabs && layout.tabs[0]
-  const indicatorX = tab0 ? round2(tab0.left - layout.bar.left) : glass.x
-  const tabW = tab0 ? round2(tab0.width) : round2(glass.w / TABS_COUNT)
+  const indicatorX = round2(tab.left - stage.left)
+  const tabW = round2(tab.width)
 
   return {
-    barW,
-    barH,
     container,
-    glass,
     tabW,
     indicator: { x: indicatorX, y: glass.y, w: tabW, h: GLASS_H },
     containerRect: { x: container.x, y: glass.y, w: container.w, h: GLASS_H },
@@ -81,7 +67,7 @@ export function computeTabBarGeometry(layout) {
   }
 }
 
-export function buildTabBarElements(geom) {
+function buildTabBarElements(geom) {
   const container = {
     id: 'tabbar-container',
     kind: 'glass-shape',
@@ -105,7 +91,7 @@ export function buildTabBarElements(geom) {
     showChevron: false,
     isInteractive: false,
     scroll: false,
-    independentBackdrop: true,
+    independentBackdrop: false,
     useContinuousSdf: true,
     isBottomTabContainer: { groupId: TABBAR_GROUP_ID, tabsCount: TABS_COUNT },
   }
@@ -151,207 +137,119 @@ export function buildTabBarElements(geom) {
   return [container, indicator]
 }
 
-/** Opaque gradient texture matching the canvas size (D-P1-4: no DOM capture). */
-export function createBackgroundTexture(cssW, cssH, dpr) {
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(cssW * dpr))
-  canvas.height = Math.max(1, Math.round(cssH * dpr))
-  const ctx = canvas.getContext('2d', { alpha: false })
-  if (!ctx) throw new Error('createBackgroundTexture: 2D context unavailable')
-  const g = ctx.createLinearGradient(0, 0, 0, canvas.height)
-  g.addColorStop(0, '#f4f6f3')
-  g.addColorStop(1, '#ffffff')
-  ctx.fillStyle = g
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
-  return canvas
-}
-
-/**
- * Owns the renderer host for the tab bar: create/resize/texture/elements/dispose.
- * `getLayout()` returns the MEASURED rects (or null); every change rebuilds the
- * texture and re-registers elements.
- */
-export function useGlassTabBar(canvasRef, getLayout, options = {}) {
-  const { onError } = options
-  const getSelectedIndex =
-    typeof options.selectedIndex === 'function' ? options.selectedIndex : () => 0
-  const ready = ref(false)
-  let host = null
-  let lastLayoutKey = ''
+// The container and indicator are one atomic Registry entry.
+export function useGlassStageTabBar(navEl, selectedIndex) {
+  const service = inject(GLASS_STAGE_SERVICE, null)
+  const active = ref(false)
+  const pending = ref(!!service?.available)
+  // DOM pages paint above the single Stage. Reserve just the fixed nav strip
+  // so scrolling panels cannot cover the capsule or collide with its labels.
+  let shell
+  let navTop = 0
+  function clipPage() {
+    if (!active.value) return
+    const edge = navTop + window.scrollY
+    shell.style.setProperty('--tabbar-clip', `inset(-100vmax -100vmax calc(100% - ${edge}px))`)
+  }
+  let registered = false
   let failed = false
-  let lostHandler = null
-  let syncedIndex = null
+  let observer
+  let lastGeometry = ''
+  let synced = null
 
-  function detachContextLost() {
-    const canvas = canvasRef.value
-    if (canvas && lostHandler) canvas.removeEventListener('webglcontextlost', lostHandler)
-    lostHandler = null
+  function release() {
+    active.value = false
+    pending.value = false
+    shell?.style.removeProperty('--tabbar-clip')
+    synced = null
+    lastGeometry = ''
+    if (!registered) return
+    registered = false
+    service.unregister(OWNER)
   }
 
-  function teardown() {
-    detachContextLost()
-    if (host) {
-      try {
-        host.dispose()
-      } catch (err) {
-        // A lost context can make delete* calls fail; never let disposal
-        // block the DOM fallback.
-        console.error('[glass-tabbar] dispose failed:', err)
-      }
-      host = null
-    }
-    ready.value = false
-    if (import.meta.env.DEV) delete window.__glassTabBar
-  }
-
-  /**
-   * Any init/render-path failure permanently disables this instance: dispose
-   * whatever was created, tell the parent to fall back to the DOM tab bar.
-   * (No automatic retry; a remount gets a fresh instance.)
-   */
-  function fail(err, phase) {
-    if (failed) return
+  function fail(error) {
     failed = true
-    console.error(`[glass-tabbar] ${phase} failed, falling back to DOM tab bar:`, err)
-    const canvas = canvasRef.value
-    teardown()
-    // Drop the GL context so driver-side resources are reclaimed together with
-    // the canvas — including a texture created by the renderer right before a
-    // simulated upload failure (it never reached renderer.wallpaperTexture, so
-    // dispose() cannot delete it).
-    try {
-      const gl = canvas && (canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
-      const ext = gl && gl.getExtension('WEBGL_lose_context')
-      if (ext) ext.loseContext()
-    } catch (e) {
-      // Ignore: fallback must not depend on context teardown succeeding.
-    }
-    if (typeof onError === 'function') onError(err, phase)
+    release()
+    console.error('[glass-tabbar] DOM fallback', error)
   }
 
-  function resolveSelectedIndex() {
-    const raw = Number(getSelectedIndex())
-    if (!Number.isFinite(raw)) return 0
-    return Math.max(0, Math.min(TABS_COUNT - 1, Math.trunc(raw)))
-  }
-
-  /**
-   * Route → renderer sync. Called after setElements (first time) and whenever
-   * the selectedIndex prop changes. Never called when failed / host missing.
-   * The first call only CREATES the toggle state at the real index
-   * (ensureToggleState initialFraction), so it does not animate 0 → index.
-   */
-  function syncSelectedIndex() {
-    if (failed || !host) return
-    const index = resolveSelectedIndex()
-    if (syncedIndex === index) return
-    syncedIndex = index
+  function sync() {
+    if (!registered || failed || !service.available) return
     try {
-      host.renderer.setTabSelected(TABBAR_GROUP_ID, index, TABS_COUNT)
-    } catch (err) {
-      fail(err, 'route-sync')
+      if (synced !== selectedIndex.value) {
+        if (!service.selectTab(selectedIndex.value)) throw new Error('Tab selection unavailable')
+        synced = selectedIndex.value
+      }
+    } catch (error) {
+      fail(error)
     }
   }
 
-  function layoutKey(layout) {
-    if (!layout || !layout.bar) return ''
-    const b = layout.bar
-    const tabs = (layout.tabs || [])
-      .map((r) => `${r.left.toFixed(2)},${r.top.toFixed(2)},${r.width.toFixed(2)},${r.height.toFixed(2)}`)
-      .join('|')
-    return `${b.left.toFixed(2)},${b.top.toFixed(2)},${b.width.toFixed(2)},${b.height.toFixed(2)}#${tabs}`
-  }
-
-  function apply(layout) {
-    if (failed) return
-    const canvas = canvasRef.value
-    if (!canvas || !layout || !layout.bar) return
-    const { width, height } = layout.bar
-    if (!(width > 0) || !(height > 0)) return
-
-    // ResizeObserver + onMounted can deliver the same rects twice; skip the
-    // duplicate (it would recreate the texture + FBOs for nothing).
-    const key = layoutKey(layout)
-    if (key && key === lastLayoutKey && host) return
-
-    const cssH = height + HEADROOM
-    let phase = 'init'
+  function measure() {
+    if (failed || !service?.available || !navEl.value) return
+    const nav = navEl.value
+    const tab = nav.querySelector('.tab')
+    const stage = service.getViewport()?.stageRect
+    if (!tab || !stage) return
+    const bar = nav.getBoundingClientRect()
+    const link = tab.getBoundingClientRect()
+    if (bar.width <= 2 * (TABS_PAD + GLASS_PAD) || !link.width) return release()
+    navTop = bar.top
+    clipPage()
+    const geometry = computeTabBarGeometry(bar, link, stage)
+    const key = JSON.stringify(geometry)
+    if (key === lastGeometry) return
     try {
-      if (!host) {
-        host = createRendererHost(canvas, { width, height: cssH })
-        // Context loss: stop using this renderer entirely and let the parent
-        // restore the DOM tab bar. (No automatic WebGL restore in P1.)
-        lostHandler = (event) => {
-          if (event && typeof event.preventDefault === 'function') event.preventDefault()
-          fail(new Error('WebGL context lost'), 'context-lost')
+      const elements = buildTabBarElements(geometry)
+      const ok = registered
+        ? service.update(OWNER, elements)
+        : service.register(OWNER, { layer: 'fixed', elements })
+      if (!ok) throw new Error('Tab registration unavailable')
+      registered = true
+      lastGeometry = key
+      // Registry flush runs first. Seed the toggle before the first render rAF.
+      queueMicrotask(() => {
+        if (!registered || !service.available || key !== lastGeometry) return
+        const registry = service.getRegistrySnapshot()
+        if (!registry?.appliedOwnerIds.includes(OWNER) || registry.lastFlush?.status === 'failed') {
+          fail(new Error('Tab commit failed'))
+          return
         }
-        canvas.addEventListener('webglcontextlost', lostHandler, false)
-      } else {
-        phase = 'resize'
-        host.resize(width, cssH)
-      }
-
-      phase = 'texture'
-      const dpr = host.renderer.dpr || 1
-      const texture = createBackgroundTexture(width, cssH, dpr)
-      // loadWallpaperFromSource() performs the full state update AND calls
-      // requestRender() internally — do NOT call requestRender() again.
-      host.renderer.loadWallpaperFromSource(texture)
-
-      phase = 'elements'
-      const geom = computeTabBarGeometry(layout)
-      host.renderer.setElements(buildTabBarElements(geom))
-      // Tab state / element set changes can leave a stale scene blur cache
-      // (P0 finding). Safe to clear here; it is cheap for two static elements.
-      host.renderer.clearBackdropBlurCache()
-
-      // First route sync: AFTER setElements, BEFORE the renderer's first rAF
-      // draws. Uses the CURRENT index (never a hard-coded 0).
-      syncSelectedIndex()
-
-      lastLayoutKey = key
-      ready.value = true
-
-      if (import.meta.env.DEV) {
-        console.log('[glass-tabbar] ready', {
-          dpr,
-          fbo: [host.renderer.fboW, host.renderer.fboH],
-          wallpaper: host.renderer.wallpaperSize,
-          elements: host.renderer.buttonConfigs.map((e) => e.id),
-          container: geom.container,
-          indicator: geom.indicator,
-          tabW: geom.tabW,
-        })
-        window.__glassTabBar = { host, geom, layout }
-      }
-    } catch (err) {
-      fail(err, phase)
+        sync()
+        if (registered) {
+          active.value = true
+          pending.value = false
+          clipPage()
+        }
+      })
+    } catch (error) {
+      fail(error)
     }
   }
 
-  watch(getLayout, (layout) => apply(layout), { deep: true, flush: 'post' })
-  // Route changes only move the target; the renderer's own springs animate.
-  watch(getSelectedIndex, () => syncSelectedIndex(), { flush: 'post' })
-  onMounted(() => apply(getLayout()))
-
-  onBeforeUnmount(() => {
-    failed = true
-    let state = null
-    if (host) {
-      try {
-        state = host.dispose()
-      } catch (err) {
-        console.error('[glass-tabbar] dispose failed:', err)
-      }
-      host = null
+  watch(selectedIndex, sync, { flush: 'post' })
+  watch(() => service?.available, ok => ok ? measure() : release(), { flush: 'post' })
+  onMounted(() => {
+    shell = navEl.value.parentElement
+    window.addEventListener('scroll', clipPage, { passive: true })
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(measure)
+      observer.observe(navEl.value, { box: 'border-box' })
+      observer.observe(navEl.value.querySelector('.tab'))
     }
-    detachContextLost()
-    ready.value = false
-    if (import.meta.env.DEV) {
-      console.log('[glass-tabbar] disposed', state || { rafId: null, animRafId: null })
-      delete window.__glassTabBar
-    }
+    window.addEventListener('resize', measure)
+    window.visualViewport?.addEventListener('resize', measure)
+    window.visualViewport?.addEventListener('scroll', measure)
+    measure()
   })
-
-  return { ready }
+  onBeforeUnmount(() => {
+    window.removeEventListener('scroll', clipPage)
+    observer?.disconnect()
+    window.removeEventListener('resize', measure)
+    window.visualViewport?.removeEventListener('resize', measure)
+    window.visualViewport?.removeEventListener('scroll', measure)
+    release()
+  })
+  return { active, pending }
 }

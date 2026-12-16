@@ -1,0 +1,101 @@
+S3 底栏全局 Stage 回归 · 2026-12-16
+基线 e851dd0，Windows 无头 Edge / Playwright Core，本地 Vite 5197，DPR 1。
+测试仅在浏览器拦截 /api/** 返回 500，使用临时本地测试身份访问 Mine、CheckIn。
+Home 下一场由临时 store 数据显示，五轮后再次注入。截图中的 API 错误是该测试环境预期。
+通过响应拦截在构造函数及 setTabSelected 注入计数和初值日志，包装 getContext、GL create/delete、rAF。
+没有将探针写入运行时代码。DOM Canvas 计数不含上游离屏 2D 缓冲。
+Host/Registry 按 App 挂载点、构造路径与 Stage snapshot 核对，P0 Lab 不计入生产页面。
+
+基线 Home 390×844 无预约，Canvas/Context/Renderer/Host 为 2/2/2/2，Stage Registry 为 3 owner / 6 元素。
+底栏局部坐标 [36,17,318,64] 加画布 top=763，得到屏幕 y=780。
+Texture/Framebuffer/Program/Buffer 创建 44/38/40/2，卸载删除相同，空闲 1000ms rAF 增量 0，GL 0。
+迁移后同条件 1/1/1/1，4/8，25/20/20/1，胶囊 [36,780,318,64]，不再有独立白色壁纸。
+有预约时 5/9，三个 Scene 模糊键同时存在。Book/Mine 为 2/5，CheckIn 仅背景 1/3。
+五轮 Mine 相同采样点存活 Texture=58，Framebuffer=19。刷新后的独立生命周期卸载 106/106、47/47、20/20、1/1。
+路由切换期间有分配和缓存预热，不能把累计创建数当作存活量。GL 37442 仅在主动丢失上下文或卸载释放后出现。
+
+Home → Book → Home → Mine → Home 用实际 DOM 点击。重复首页点击未重新初始化。
+快速按 1,2,0,1,2 间隔约 45ms 触发链接，最终 2；随后五轮 0,1,0,2 间隔约 160ms，返回 Home。
+CheckIn 隐藏后 group 消失，返回 Mine 和刷新均直接 2。短屏 Book 直达 1。
+模拟 412×810 底部安全区 34px 后胶囊 y=712，滚动 130px 不变。375×580 短屏 Book 仍与操作条分离。
+截图 s3-before/home/book/mine/press/rapid/five/hidden/safe/scroll/short.png。
+未验证真机 iOS、Android、真实键盘和后端数据、长期显存、所有弹层及高 DPR 下的合成与滚动性能。
+
+直接在同一测试 Stage 上临时替换元素，R-31 纯色连续三帧红，透明路径红→空→红。
+两玻璃预热后同时换蓝底及滚动，R-21 version 6→7，R-26 读取旧缓存 0 次、miss 2。
+替换为底栏与红/蓝底，在输出 (100,65) readPixels 得 tabRed/tabBlue。未发现 GL feedback。
+异常测试依次模拟底栏注册返回 false、setTabSelected 抛错、WEBGL_lose_context、getContext 返回 null。
+四种情况都可点击到 Book，恢复 tabbar DOM 样式。前两种保留全局背景，后两种 Canvas 为 0。
+Context Lost 后旧 Registry 中仍保留 3 个非底栏 owner，已销毁 Renderer 的旧配置仍可由测试引用读取。
+Build 通过，137 modules，JS 495.56 kB gzip 151.92 kB，既有 use client 警告。
+
+最终运行采样
+seed 为初始化 fraction / target / 请求 index。spring 为样本数、中间帧和末帧。
+每行数组依次为 hash、Canvas、Context、Renderer 构造尝试、owner、元素、
+[fraction,target,press,scaleX,fractionVelocity]、胶囊、nav class、GL 创建/删除、GL 错误、rafId、animRafId。
+刷新会重置计数。异常注入的预期错误已省略堆栈。
+seed 0 0 0
+initial ["#/",1,1,1,4,8,[0,0,0,1,0],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[25,0],"Framebuffer":[20,0],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+idle 0
+card ["#/",1,1,1,5,9,[0,0,0,1,0],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[28,0],"Framebuffer":[21,0],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+cache [
+  3,
+  [
+    'scene_home:quick-stats:glass:glass_6_k',
+    'scene_tabbar-container_8_k',
+    'scene_home:next-card:glass:glass_8_k'
+  ]
+]
+book ["#/book",1,1,1,2,5,[1,1,0,1,0],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[78,16],"Framebuffer":[27,4],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+back ["#/",1,1,1,4,8,[0,0,0,1,0],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[143,79],"Framebuffer":[35,10],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+mine ["#/mine",1,1,1,2,5,[2,2,0,1,0],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[206,144],"Framebuffer":[41,18],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+back ["#/",1,1,1,4,8,[0,0,0,1,0],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[272,209],"Framebuffer":[48,24],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+spring [
+  652,
+  [
+    0.6768568429153379,
+    1,
+    0.6768568429153379,
+    1.1592110887163942,
+    7.153471893699381
+  ],
+  [ 0, 0, 0, 1, 0 ]
+]
+rapid ["#/mine",1,1,1,2,5,[2,2,0,1,0],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[364,302],"Framebuffer":[62,39],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+round0 ["#/mine",1,1,1,2,5,[1.944879165229139,2,1,1.3930542996811788,1.4724140845477989],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[432,374],"Framebuffer":[76,57],"Program":[20,0],"Buffer":[1,0]},0,2013,2014]
+round1 ["#/mine",1,1,1,2,5,[1.9642141575308785,2,1,1.395331039082127,0.9688711110995774],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[492,434],"Framebuffer":[87,68],"Program":[20,0],"Buffer":[1,0]},0,2287,2288]
+round2 ["#/mine",1,1,1,2,5,[1.9357407646868592,2,1,1.3928571428571428,1.7076503314439084],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[498,440],"Framebuffer":[97,78],"Program":[20,0],"Buffer":[1,0]},0,2553,2554]
+round3 ["#/mine",1,1,1,2,5,[1.9645653932139597,2,1,1.3928571428571428,0.9594712748544342],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[504,446],"Framebuffer":[107,88],"Program":[20,0],"Buffer":[1,0]},0,2823,2824]
+round4 ["#/mine",1,1,1,2,5,[1.9587989578183858,2,1,1.3928571428571428,1.1109758938114218],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[510,452],"Framebuffer":[117,98],"Program":[20,0],"Buffer":[1,0]},0,3097,3098]
+five ["#/",1,1,1,5,9,[0,0,0,1,0],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[543,479],"Framebuffer":[125,100],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+idle 0
+hidden ["#/checkin",1,1,1,1,3,null,null,null,{"Texture":[543,486],"Framebuffer":[125,108],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+seed 2 2 2
+return ["#/mine",1,1,1,2,5,[2,2,0,1,0],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[544,486],"Framebuffer":[127,108],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+seed 2 2 2
+reload ["#/mine",1,1,1,2,5,[2,2,0,1,0],{"x":36,"y":780,"w":318,"h":64},"tabbar tabbar--glass",{"Texture":[23,0],"Framebuffer":[19,0],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+safe ["#/mine",1,1,1,2,5,[2,2,0,1,0],{"x":36,"y":712,"w":340,"h":64},"tabbar tabbar--glass",{"Texture":[46,19],"Framebuffer":[40,21],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+scroll ["#/",1,1,1,4,8,[0,0,0,1,0],{"x":36,"y":712,"w":340,"h":64},"tabbar tabbar--glass",{"Texture":[106,40],"Framebuffer":[47,23],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+unmount ["#/",0,1,1,null,null,null,{"x":36,"y":712,"w":340,"h":64},null,{"Texture":[106,106],"Framebuffer":[47,47],"Program":[20,20],"Buffer":[1,1]},37442,null,null]
+seed 1 1 1
+short ["#/book",1,1,1,2,5,[1,1,0,1,0],{"x":36,"y":482,"w":303,"h":64},"tabbar tabbar--glass",{"Texture":[23,0],"Framebuffer":[19,0],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+direct {
+  a: [ 255, 0, 0, 255 ],
+  empty: [ 0, 0, 0, 0 ],
+  back: [ 255, 0, 0, 255 ],
+  solid: [ [ 255, 0, 0, 255 ], [ 255, 0, 0, 255 ], [ 255, 0, 0, 255 ] ],
+  ver: 6,
+  now: 7,
+  scroll: true,
+  lookups: 0,
+  miss: 2,
+  error: 0,
+  tabRed: [ 230, 76, 76, 255 ],
+  tabBlue: [ 85, 85, 230, 255 ]
+}
+reg ["#/book",1,1,1,1,3,null,null,"tabbar",{"Texture":[20,1],"Framebuffer":[19,2],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+seed 0 0 0
+sync ["#/book",1,1,1,1,3,null,null,"tabbar",{"Texture":[25,2],"Framebuffer":[20,3],"Program":[20,0],"Buffer":[1,0]},0,null,null]
+seed 0 0 0
+lost ["#/book",0,1,1,3,6,null,{"x":36,"y":482,"w":303,"h":64},"tabbar",{"Texture":[25,25],"Framebuffer":[20,20],"Program":[20,20],"Buffer":[1,1]},37442,null,null]
+fail ["#/book",0,0,1,0,0,null,null,"tabbar",{"Texture":[0,0],"Framebuffer":[0,0],"Program":[0,0],"Buffer":[0,0]},null,null,null]

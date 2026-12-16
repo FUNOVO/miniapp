@@ -56,7 +56,12 @@ export function renderGlassShadowPass(
   gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer)
   gl.enableVertexAttribArray(this.aPosLocSh)
   gl.vertexAttribPointer(this.aPosLocSh, 2, gl.FLOAT, false, 0, 0)
-  gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+  const stageTab = this.transparentCanvas && (el.isBottomTabContainer || el.isBottomTabIndicator)
+  if (stageTab) {
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+  } else {
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+  }
 
   gl.uniform2f(this.uSh['uCanvasSize'], this.canvas.width, this.canvas.height)
   gl.uniform2f(this.uSh['uElementOffset'], sx * this.dpr, sy * this.dpr)
@@ -97,4 +102,5 @@ export function renderGlassShadowPass(
     shadowAlpha
   )
   gl.drawArrays(gl.TRIANGLES, 0, 6)
+  if (stageTab) gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
 }

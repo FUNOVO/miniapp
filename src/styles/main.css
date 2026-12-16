@@ -116,6 +116,11 @@ ul {
   padding-bottom: calc(88px + env(safe-area-inset-bottom));
 }
 
+/* The fixed TabBar lives in the Stage below DOM content. */
+.app-shell > .page {
+  clip-path: var(--tabbar-clip, none);
+}
+
 .page.book {
   padding-bottom: calc(166px + env(safe-area-inset-bottom));
 }

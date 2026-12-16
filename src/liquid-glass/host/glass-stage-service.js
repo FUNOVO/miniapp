@@ -51,6 +51,9 @@ export function createGlassStageService(options = {}) {
       if (!api || !state.available) return false
       return !!api.unregister(ownerId)
     },
+    selectTab(index) {
+      return !!(api && state.available && api.selectTab(index))
+    },
     getRegistrySnapshot() {
       if (!api || !state.available) return null
       return api.getRegistrySnapshot()
@@ -75,6 +78,7 @@ export function createGlassStageService(options = {}) {
         register: (ownerId, config) => host.register(ownerId, config),
         update: (ownerId, elements) => host.update(ownerId, elements),
         unregister: (ownerId) => host.unregister(ownerId),
+        selectTab: (index) => host.selectTab(index),
         getRegistrySnapshot: () => host.getRegistrySnapshot(),
         getViewport: () => host.getViewport(),
       }

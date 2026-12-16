@@ -202,7 +202,12 @@ export function renderGlassGlowAndOverlays(
     gl.bindBuffer(gl.ARRAY_BUFFER, renderer.quadBuffer)
     gl.enableVertexAttribArray(renderer.aPosLocTn)
     gl.vertexAttribPointer(renderer.aPosLocTn, 2, gl.FLOAT, false, 0, 0)
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    // S3: keep coverage when dimming the transparent Stage (straight-alpha tint).
+    if (renderer.transparentCanvas) {
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    } else {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
+    }
     gl.uniform2f(renderer.uTn['uCanvasSize'], renderer.canvas.width, renderer.canvas.height)
     gl.uniform2f(renderer.uTn['uOffset'], sx * renderer.dpr, sy * renderer.dpr)
     gl.uniform2f(renderer.uTn['uSize'], sw * renderer.dpr, sh * renderer.dpr)

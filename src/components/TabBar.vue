@@ -1,8 +1,8 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppIcon from './AppIcon.vue'
-import GlassTabBarCanvas from '../liquid-glass/components/GlassTabBarCanvas.vue'
+import { useGlassStageTabBar } from '../liquid-glass/adapter/use-glass-tabbar.js'
 
 const route = useRoute()
 
@@ -17,85 +17,15 @@ const tabs = [
 const TAB_INDEX = { home: 0, book: 1, mine: 2 }
 const selectedIndex = computed(() => TAB_INDEX[route.name] ?? 0)
 
-// P1-1 rollback switch: set to false to restore the original CSS tab bar
-// (no glass canvas, original padding/background/backdrop-filter).
-const glassEnabled = ref(true)
-
 const navEl = ref(null)
-const tabEls = ref([])
-const layout = ref(null)
-
-let ro = null
-
-function setTabRef(el, index) {
-  // <router-link> template refs are component instances; use their root <a>.
-  const node = el && (el.$el || el)
-  if (node && typeof node.getBoundingClientRect === 'function') tabEls.value[index] = node
-}
-
-function onGlassError(payload) {
-  // Renderer init/texture/element/context failure: permanently fall back to
-  // the original DOM tab bar for this mount (canvas is removed by v-if).
-  if (!glassEnabled.value) return
-  glassEnabled.value = false
-  console.error('[glass-tabbar] disabled after renderer error:', payload)
-}
-
-function measure() {
-  const nav = navEl.value
-  if (!nav) return
-  const bar = nav.getBoundingClientRect()
-  if (!(bar.width > 0) || !(bar.height > 0)) return
-  const measuredTabs = tabEls.value
-    .filter((el) => el && el.isConnected)
-    .map((el) => {
-      const r = el.getBoundingClientRect()
-      return { left: r.left, top: r.top, width: r.width, height: r.height }
-    })
-  layout.value = {
-    bar: { left: bar.left, top: bar.top, width: bar.width, height: bar.height },
-    tabs: measuredTabs,
-  }
-  if (import.meta.env.DEV) {
-    console.log('[glass-tabbar] measured', {
-      bar: layout.value.bar,
-      tabs: measuredTabs,
-    })
-  }
-}
-
-onMounted(() => {
-  measure()
-  ro = new ResizeObserver(measure)
-  if (navEl.value) ro.observe(navEl.value)
-  tabEls.value.forEach((el) => el && ro.observe(el))
-  window.addEventListener('resize', measure)
-})
-
-onBeforeUnmount(() => {
-  if (ro) {
-    ro.disconnect()
-    ro = null
-  }
-  window.removeEventListener('resize', measure)
-})
+const { active: glassEnabled, pending } = useGlassStageTabBar(navEl, selectedIndex)
 </script>
 
 <template>
-  <Teleport to="body">
-    <GlassTabBarCanvas
-      v-if="glassEnabled && layout"
-      :layout="layout"
-      :selected-index="selectedIndex"
-      @error="onGlassError"
-    />
-  </Teleport>
-
-  <nav ref="navEl" class="tabbar" :class="{ 'tabbar--glass': glassEnabled }">
+  <nav ref="navEl" class="tabbar" :class="{ 'tabbar--glass': glassEnabled, 'tabbar--pending': pending }">
     <router-link
-      v-for="(tab, index) in tabs"
+      v-for="tab in tabs"
       :key="tab.name"
-      :ref="(el) => setTabRef(el, index)"
       :to="tab.to"
       class="tab"
       :class="{ active: route.name === tab.name }"
@@ -123,13 +53,17 @@ onBeforeUnmount(() => {
   -webkit-backdrop-filter: blur(14px);
 }
 
-/* P1-1 glass mode: DOM keeps icons/labels/clicks; background is transparent so
+/* S3 glass mode: DOM keeps icons/labels/clicks; background is transparent so
    the canvas under it shows through. Horizontal padding 40px == glassX (36 +
    GLASS_PAD 4) so measured tab rects align with the glass content area.
    Remove this class (glassEnabled=false) to roll back completely. */
+.tabbar--pending,
 .tabbar--glass {
   padding-left: 40px;
   padding-right: 40px;
+}
+
+.tabbar--glass {
   background: transparent;
   border-top-color: transparent;
   backdrop-filter: none;

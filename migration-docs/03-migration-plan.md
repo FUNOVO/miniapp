@@ -444,3 +444,7 @@ export function useGlass() { return inject(GLASS_KEY, null) }
 | V-18 | **AGPL-3.0 义务的实际范围**：需按"代码整合方式（整入 / 独立进程 / 动态加载）+ 分发方式 + 是否构成网络服务"逐项评估，不能一概而论 | 法务/项目负责人评估，见 `05` R-01 |
 | V-19 | `loadWallpaperFromSource` patch 的最终 diff（S2 落地后定稿） | P0 步骤 2 |
 | V-20 | 512² Canvas 的 `texImage2D` 单次耗时（决定动画背景可用频率） | P0 步骤 4 |
+
+## S3 · 2026-12-16
+
+S3 已迁入全局 Stage。生产 Tab 路由统一使用单 Canvas、Context、Renderer 和 Host，P0 Lab 独立保留。详见 [S3 迁移记录](20-s3-tabbar-global-stage-migration.md)。S4 未开始。
