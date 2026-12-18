@@ -460,6 +460,11 @@ export function resolveBackdropTex(
         this._blurCacheMissesThisFrame++
         const sT0 = performance.now()
         blurred = this.blurTexture(backdropSrc, blurRadiusPx)
+        // A skipped blur returns the full-size scene. Copying it with the
+        // downsampled dimensions crops the scene instead of scaling it.
+        if (blurred === backdropSrc) {
+          return { backdropTex: backdropSrc, didBlur: false }
+        }
         const sT1 = performance.now()
         const sProgMs = this.lastBlurStats?.progMs ?? 0
         const sStateMs = this.lastBlurStats?.stateMs ?? 0
@@ -566,6 +571,9 @@ export function resolveBackdropTex(
       }
       if (this.useBlurCache) this._blurCacheMissesThisFrame++
       blurred = this.blurTexture(backdropSrc, blurRadiusPx)
+      if (blurred === backdropSrc) {
+        return { backdropTex: backdropSrc, didBlur: false }
+      }
     }
     if (this.showBlurDebug) {
       const s = this.lastBlurStats
