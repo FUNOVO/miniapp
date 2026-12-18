@@ -133,12 +133,13 @@ useGlassSceneCard(quickStatsRef, {
   ...clearGlass,
   sceneOwnerId: 'home:quick-stats:scene',
   glassOwnerId: 'home:quick-stats:glass',
-  cornerRadius: 18,
-  surfaceColor: [1, 1, 1, 0.045],
-  refractionHeight: 24,
-  refractionAmount: -40,
-  saturation: 1.25,
-  highlight: { ...rimLight, falloff: 1.6, alpha: 0.47, widthDp: 0.75 },
+  cornerRadius: 21,
+  surfaceColor: [0, 0, 0, 0],
+  blurRadius: 1.5,
+  refractionHeight: 18,
+  refractionAmount: -48,
+  saturation: 1.45,
+  highlight: { ...rimLight, falloff: 1.6, alpha: 0.29, widthDp: 0.75 },
   outerShadow: { ...softShadow, alpha: 0.14, offsetY: 5 },
   innerShadow: { radius: 9, alpha: 0.12, offsetX: 0, offsetY: 1 },
 })
@@ -294,7 +295,7 @@ useGlassSceneCard(nextCardRef, {
 <style scoped>
 .hero {
   position: relative;
-  /* S2-B: keep the hero content + ::after ring in a stacking context above
+  /* S2-B: keep the hero content in a stacking context above
      the global Stage (z-index:1, earlier in DOM), while the CSS gradient
      background is handed over to the WebGL scene when data-glass-scene=on. */
   z-index: 1;
@@ -311,7 +312,7 @@ useGlassSceneCard(nextCardRef, {
   background: transparent;
 }
 
-.hero::after {
+.hero:not([data-glass-scene='on'])::after {
   position: absolute;
   right: -70px;
   bottom: -110px;
@@ -428,7 +429,7 @@ useGlassSceneCard(nextCardRef, {
   align-items: center;
   padding: 15px 6px;
   text-align: center;
-  border-radius: 18px;
+  border-radius: 21px;
 }
 
 /* S2-A: while the card surface is rendered by the global WebGL stage, the DOM

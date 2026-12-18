@@ -9,7 +9,7 @@ import { GLASS_STAGE_SERVICE } from '../host/glass-stage-service.js'
 // The hero CSS background is a stack of two gradients:
 //   radial-gradient(120% 90% at 88% 0%, rgba(226,163,60,.34), transparent 55%)
 //   linear-gradient(150deg, #119a8c 0%, #0f766e 46%, #0b5751 100%)
-// We reproduce it with TWO plain-rect scene surfaces registered under ONE
+// We reproduce the gradients with two plain-rect surfaces under one
 // hero owner (drawn in order): linear base first, radial amber overlay second.
 // The DOM element keeps all text/buttons/interaction; only its CSS background
 // is handed over while the `data-glass-scene="on"` attribute is present, so
@@ -99,7 +99,32 @@ function buildHeroElements(viewport, rect, ownerId) {
     },
   }
 
-  return [linear, radial]
+  // Match the content-box ::after ring (260px + two 34px borders).
+  // Three stops per surface: complementary ramps keep the band nearly flat.
+  const inner = 130
+  const outer = inner + 34
+  const radius = outer + 0.5
+  function ringRamp(id, peak) {
+    return {
+      ...makeSurfaceBase(`${ownerId}:ring-${id}`, geometry),
+      plainRect: {
+        color: HERO_BASE_COLOR,
+        cornerRadii: HERO_CORNER_RADII,
+        gradient: {
+          type: 'radial',
+          center: [1 - (outer - 70) / w, 1 - (outer - 110) / h],
+          radius: [radius / w, radius / h],
+          stops: [
+            { offset: (inner - 0.5) / radius, color: [1, 1, 1, 0] },
+            { offset: peak / radius, color: [1, 1, 1, 0.07] },
+            { offset: 1, color: [1, 1, 1, 0] },
+          ],
+        },
+      },
+    }
+  }
+
+  return [linear, radial, ringRamp('inner', inner + 0.5), ringRamp('outer', outer - 0.5)]
 }
 
 export function useGlassHeroBackground(elRef, options = {}) {
