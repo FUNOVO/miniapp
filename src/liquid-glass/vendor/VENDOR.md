@@ -297,3 +297,15 @@ S1 阶段通读 `worklog.md`（418 行）后，与纹理 / FBO / Shader 相关�
 ## S3 · 2026-12-16
 
 S3 透明 Stage 的底栏阴影和指示器暗色覆盖使用 blendFuncSeparate。RGB 保持原混合，Alpha 用 ONE / ONE_MINUS_SRC_ALPHA 保留场景覆盖率，避免底层 CSS 透出冲淡选中反馈。见 VENDOR-PATCH-S3.diff 和累计 diff。
+
+## Dock 按压镜片与缩放
+
+见 VENDOR-PATCH-DOCK-LENS.diff。首次上传高光遮罩前显式切到 TEXTURE12，避免覆盖 TEXTURE11 的底栏快照。无壁纸时 uIndicatorBackdrop=2，镜片超出胶囊部分也用 sceneUv 采样快照，避免把 Hero 当作镜片下方背景。原壁纸模式仍为 1。
+
+透明 Stage 无壁纸时，底栏快照已包含底座高光。为避免长按时镜片下缘叠成白圈，跳过底座按压白光和模式 2 的内圈描边，底座与镜片的边缘高光随按压分别降至原强度的 8% 和 45%。松手后恢复。
+
+### 底栏手势来源
+
+`tab-drag.ts` 提取自同一上游快照 `catalog/helpers-drag.ts` 的 `makeTabDragInteractions`。保留 getTabTarget、相对位移、3px 判定及 endTabDrag 后选择的顺序。Host 按手势保存状态，替代 React ref 类型和模块级集合。Vue 接管指针捕获、4px 移动阈值、180ms 静止长按、取消和路由。材质对照 `catalog/build-bottom-tabs.ts`、`constants.ts`、`palettes.ts` 的浅色配置。保留应用的固定定位、Scene 采样、DOM 图标和文字。
+
+传入 dockHeight 时，浮起镜片宽度按实测 Tab 宽、镜片高度增量和底座圆弧中心外移量计算。长按稳定后端头与上下边等距，拖动保留速度拉伸。

@@ -47,7 +47,13 @@ export function renderGlassRimHighlight(
   // output. Without this 0.38 factor the dark side dims the scene by 100% (pure
   // black) instead of 38% (semi-transparent, faithful to the original).
   const paintAlpha = el.highlight.mode === 1 ? 0.38 : 1.0
-  const finalAlpha = rimAlpha * state.enterAlpha * paintAlpha
+  // The Stage snapshot already contains the Dock rim beneath the raised lens.
+  const stageDock = renderer.transparentCanvas && !renderer.wallpaperTexture &&
+    (el.isBottomTabContainer || el.isBottomTabIndicator)
+  const press = Math.min(1, Math.max(0, togglePressProgress))
+  const pressedGain = el.isBottomTabIndicator ? 0.45 : 0.08
+  const rimGain = stageDock ? 1 - (1 - pressedGain) * press : 1
+  const finalAlpha = rimAlpha * state.enterAlpha * paintAlpha * rimGain
   if (finalAlpha <= 0.001) return
 
   // HighlightModifier.kt: ceil(width.toPx().coerceAtMost(minDimension / 2)) * 2

@@ -1,4 +1,5 @@
 import { LiquidGlassRenderer } from '../vendor/renderer/index.ts'
+import { makeTabDragInteractions } from '../vendor/tab-drag.ts'
 import { GlassElementRegistry } from './GlassElementRegistry.js'
 
 // S1-A/S1-B/S1-C: the ONLY manager of the application-level global renderer.
@@ -82,6 +83,7 @@ export class GlassRendererHost {
   #options
   #s
   #registry
+  #tabDrag = null
 
   constructor(options = {}) {
     this.#options = {
@@ -130,6 +132,7 @@ export class GlassRendererHost {
       glInfo: null,
       programs: null,
       resizeObserver: null,
+      dprTimer: null,
       contentResizeObserver: null,
       contentMutationObserver: null,
       contextLostHandler: null,
@@ -336,6 +339,38 @@ export class GlassRendererHost {
     if (!tabs || index < 0 || index >= tabs.isBottomTabContainer.tabsCount) return false
     s.renderer.setTabSelected('tabbar', index, tabs.isBottomTabContainer.tabsCount)
     return true
+  }
+
+  dragTab(phase, x) {
+    const s = this.#s
+    if (!s.initialized || s.failed || s.disposed) return null
+    if (phase === 'start') {
+      const elements = s.registryAppliedElements
+      const indicator = elements.find(el => el.isBottomTabIndicator?.groupId === 'tabbar')
+      const tabs = elements.find(el => el.isBottomTabContainer?.groupId === 'tabbar')
+      if (!indicator || !tabs || !Number.isFinite(x)) return null
+      const { groupId, dragWidth } = indicator.isBottomTabIndicator
+      const drag = { selected: null }
+      drag.actions = makeTabDragInteractions(
+        groupId, dragWidth, tabs.isBottomTabContainer.tabsCount,
+        index => { drag.selected = index }, { current: s.renderer },
+      )
+      this.#tabDrag = drag
+      drag.actions.onDragStart({ x })
+      return true
+    }
+    const drag = this.#tabDrag
+    if (!drag) return null
+    if (phase === 'move' && Number.isFinite(x)) {
+      drag.actions.onDrag({ x })
+      return true
+    }
+    if (phase === 'end') {
+      this.#tabDrag = null
+      drag.actions.onDragEnd()
+      return drag.selected
+    }
+    return null
   }
 
   getRegistrySnapshot() {
@@ -674,6 +709,13 @@ export class GlassRendererHost {
       })
     }
     this.#refreshDprWatch()
+    // Some browser emulators change devicePixelRatio without firing resize
+    // or resolution events. Never allocate, measure or draw on an unchanged tick.
+    s.dprTimer = setInterval(() => {
+      if (!document.hidden && s.resizeTimer === null && window.devicePixelRatio !== s.rawDpr) {
+        this.#scheduleSizeSync('dpr-check')
+      }
+    }, 500)
   }
 
   #scheduleSizeSync(source) {
@@ -835,6 +877,7 @@ export class GlassRendererHost {
   }
 
   #teardown() {
+    this.#tabDrag = null
     const s = this.#s
 
     // 1. Cancel pending work and remove every listener/observer this Host owns.
@@ -845,6 +888,10 @@ export class GlassRendererHost {
     if (s.scrollRafId !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(s.scrollRafId)
       s.scrollRafId = null
+    }
+    if (s.dprTimer !== null) {
+      clearInterval(s.dprTimer)
+      s.dprTimer = null
     }
     for (const key of ['resizeObserver', 'contentResizeObserver', 'contentMutationObserver']) {
       if (s[key]) {

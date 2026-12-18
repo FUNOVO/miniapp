@@ -1,0 +1,97 @@
+diff --git a/src/liquid-glass/vendor/renderer/methods-render-glass-element-pass-indicator.ts b/src/liquid-glass/vendor/renderer/methods-render-glass-element-pass-indicator.ts
+index b821dcd..37a294d 100644
+--- a/src/liquid-glass/vendor/renderer/methods-render-glass-element-pass-indicator.ts
++++ b/src/liquid-glass/vendor/renderer/methods-render-glass-element-pass-indicator.ts
+@@ -82,3 +82,4 @@ export function applyIndicatorBackdrop(
+     ctx.containerCornerRadius = (cr.h / 2) * renderer.dpr // capsule = height/2
+-    ctx.useIndicatorBackdrop = 1.0
++    // The shared Stage has no wallpaper. Sample its snapshot in scene coordinates.
++    ctx.useIndicatorBackdrop = renderer.wallpaperTexture ? 1.0 : 2.0
+   }
+@@ -259,3 +260,4 @@ function generateInnerStrokeMask(
+     smCtx.restore()
+-    // Upload to GPU texture (top-left UV convention, LINEAR filtering)
++    // Keep TEXTURE11 bound to the glass snapshot even on a cold mask upload.
++    gl.activeTexture(gl.TEXTURE12)
+     gl.bindTexture(gl.TEXTURE_2D, mask.tex)
+diff --git a/src/liquid-glass/vendor/renderer/methods-render-glass-post-passes-glow.ts b/src/liquid-glass/vendor/renderer/methods-render-glass-post-passes-glow.ts
+index c6c7f01..673f7eb 100644
+--- a/src/liquid-glass/vendor/renderer/methods-render-glass-post-passes-glow.ts
++++ b/src/liquid-glass/vendor/renderer/methods-render-glass-post-passes-glow.ts
+@@ -80,3 +80,4 @@ export function renderGlassGlowAndOverlays(
+     (isButton && el.isInteractive && st && p > 0.001) ||
+-    (isContainer && togglePressProgress > 0.001)
++    // The Stage lens samples this layer again, including additive white glow.
++    (isContainer && !(renderer.transparentCanvas && !renderer.wallpaperTexture) && togglePressProgress > 0.001)
+   ) {
+diff --git a/src/liquid-glass/vendor/renderer/methods-render-glass-post-passes-rim-highlight.ts b/src/liquid-glass/vendor/renderer/methods-render-glass-post-passes-rim-highlight.ts
+index 5702ac0..0c62eab 100644
+--- a/src/liquid-glass/vendor/renderer/methods-render-glass-post-passes-rim-highlight.ts
++++ b/src/liquid-glass/vendor/renderer/methods-render-glass-post-passes-rim-highlight.ts
+@@ -49,3 +49,9 @@ export function renderGlassRimHighlight(
+   const paintAlpha = el.highlight.mode === 1 ? 0.38 : 1.0
+-  const finalAlpha = rimAlpha * state.enterAlpha * paintAlpha
++  // The Stage snapshot already contains the Dock rim beneath the raised lens.
++  const stageDock = renderer.transparentCanvas && !renderer.wallpaperTexture &&
++    (el.isBottomTabContainer || el.isBottomTabIndicator)
++  const press = Math.min(1, Math.max(0, togglePressProgress))
++  const pressedGain = el.isBottomTabIndicator ? 0.45 : 0.08
++  const rimGain = stageDock ? 1 - (1 - pressedGain) * press : 1
++  const finalAlpha = rimAlpha * state.enterAlpha * paintAlpha * rimGain
+   if (finalAlpha <= 0.001) return
+diff --git a/src/liquid-glass/vendor/renderer/methods-render-glass-transform.ts b/src/liquid-glass/vendor/renderer/methods-render-glass-transform.ts
+index ef9e81b..8130772 100644
+--- a/src/liquid-glass/vendor/renderer/methods-render-glass-transform.ts
++++ b/src/liquid-glass/vendor/renderer/methods-render-glass-transform.ts
+@@ -226,3 +226,10 @@ export function computeElementTransform(
+       // Scale from DampedDragAnimation (1 → 78/56 on press).
+-      const indScaleX = tg.scaleX
++      let indScaleX = tg.scaleX
++      const { containerWidth, dockHeight } = el.isBottomTabIndicator
++      if (dockHeight && containerWidth && el.rect.w > 0) {
++        // Match the vertical expansion plus the outward travel of both
++        // Dock cap centers. Keep the tab center and velocity stretch intact.
++        const capTravel = 16 * DP * tg.pressProgress * (1 - dockHeight / containerWidth)
++        indScaleX = 1 + ((tg.scaleX - 1) * el.rect.h + capTravel) / el.rect.w
++      }
+       const indScaleY = tg.scaleY
+diff --git a/src/liquid-glass/vendor/renderer/types.ts b/src/liquid-glass/vendor/renderer/types.ts
+index 7e91613..7f7fe1c 100644
+--- a/src/liquid-glass/vendor/renderer/types.ts
++++ b/src/liquid-glass/vendor/renderer/types.ts
+@@ -422,2 +422,4 @@ export interface GlassElementConfig extends GlassButtonConfig {
+     containerWidth?: number
++    /** Full capsule height for matching the raised lens to the Dock end arcs. */
++    dockHeight?: number
+     /** Tab content element IDs (for looking up fgTextures to use as blue-tint
+diff --git a/src/liquid-glass/vendor/shaders/element-uniforms.ts b/src/liquid-glass/vendor/shaders/element-uniforms.ts
+index 29374b2..050ad4c 100644
+--- a/src/liquid-glass/vendor/shaders/element-uniforms.ts
++++ b/src/liquid-glass/vendor/shaders/element-uniforms.ts
+@@ -75,3 +75,3 @@ uniform float uTrackCornerRadius; // canvas px (dpr-scaled)
+ // (clipped to the 容器 capsule) are tinted accentColor.
+-uniform float uIndicatorBackdrop;    // 0 or 1
++uniform float uIndicatorBackdrop;    // 0 off, 1 wallpaper, 2 scene snapshot
+ uniform vec4  uContainerRect;        // (centerX, centerY, halfW, halfH) in canvas px (dpr-scaled)
+@@ -273,3 +273,3 @@ uniform vec4 uScrimColor;           // rgba 0..1; a=0 = no scrim
+ // --- 内层背景板 rim highlight stroke mask (Canvas2D, same approach as outer rim) ---
+-// When uIndicatorBackdrop=1, the inner backdrop plate's rim highlight is sampled
++// When uIndicatorBackdrop>0, the inner backdrop plate's rim highlight is sampled
+ // from this pre-rasterized Canvas2D stroke mask instead of computed analytically.
+diff --git a/src/liquid-glass/vendor/shaders/element-utils.ts b/src/liquid-glass/vendor/shaders/element-utils.ts
+index 40b5259..8191721 100644
+--- a/src/liquid-glass/vendor/shaders/element-utils.ts
++++ b/src/liquid-glass/vendor/shaders/element-utils.ts
+@@ -301,3 +301,5 @@ vec4 sampleIndicatorBackdrop(vec2 canvasPx, float radius) {
+     vec4 wp;
+-    if (radius < 0.5) {
++    if (uIndicatorBackdrop > 1.5) {
++        wp = texture2D(uTabsGlassLayer, sceneUv(canvasPx));
++    } else if (radius < 0.5) {
+         vec2 uv = coverUv(canvasPx);
+@@ -453,3 +455,4 @@ vec4 sampleIndicatorBackdrop(vec2 canvasPx, float radius) {
+     //    sub-pixel AA. No per-pixel SDF loops, no smoothstep clipAA needed.
+-    float highlightAlpha = uIndicatorPressProgress;
++    // Stage snapshots already contain the container highlight.
++    float highlightAlpha = uIndicatorBackdrop > 1.5 ? 0.0 : uIndicatorPressProgress;
+     if (highlightAlpha > 0.001) {

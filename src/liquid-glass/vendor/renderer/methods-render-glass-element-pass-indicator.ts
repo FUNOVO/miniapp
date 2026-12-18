@@ -80,7 +80,8 @@ export function applyIndicatorBackdrop(
     ctx.containerHalfW = (cr.w / 2) * renderer.dpr
     ctx.containerHalfH = (cr.h / 2) * renderer.dpr
     ctx.containerCornerRadius = (cr.h / 2) * renderer.dpr // capsule = height/2
-    ctx.useIndicatorBackdrop = 1.0
+    // The shared Stage has no wallpaper. Sample its snapshot in scene coordinates.
+    ctx.useIndicatorBackdrop = renderer.wallpaperTexture ? 1.0 : 2.0
   }
 
   // 2nd-layer (inset capsule) press progress + panelOffset — the inset
@@ -257,7 +258,8 @@ function generateInnerStrokeMask(
     smCtx.stroke(path)
     smCtx.filter = 'none'
     smCtx.restore()
-    // Upload to GPU texture (top-left UV convention, LINEAR filtering)
+    // Keep TEXTURE11 bound to the glass snapshot even on a cold mask upload.
+    gl.activeTexture(gl.TEXTURE12)
     gl.bindTexture(gl.TEXTURE_2D, mask.tex)
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, mask.canvas)

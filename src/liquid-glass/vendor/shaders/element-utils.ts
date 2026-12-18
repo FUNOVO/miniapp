@@ -299,7 +299,9 @@ vec4 sampleToggleBackdrop(vec2 canvasPx, float radius) {
 vec4 sampleIndicatorBackdrop(vec2 canvasPx, float radius) {
     // 1. Sample wallpaper (outer LayerBackdrop) via coverUv (cover-fit).
     vec4 wp;
-    if (radius < 0.5) {
+    if (uIndicatorBackdrop > 1.5) {
+        wp = texture2D(uTabsGlassLayer, sceneUv(canvasPx));
+    } else if (radius < 0.5) {
         vec2 uv = coverUv(canvasPx);
         wp = texture2D(uWallpaperSampler, uv);
     } else {
@@ -451,7 +453,8 @@ vec4 sampleIndicatorBackdrop(vec2 canvasPx, float radius) {
     //    highlight. The Canvas2D pipeline does ctx.clip(path) → ctx.stroke(path)
     //    → ctx.filter=blur, which naturally removes the outer half and provides
     //    sub-pixel AA. No per-pixel SDF loops, no smoothstep clipAA needed.
-    float highlightAlpha = uIndicatorPressProgress;
+    // Stage snapshots already contain the container highlight.
+    float highlightAlpha = uIndicatorBackdrop > 1.5 ? 0.0 : uIndicatorPressProgress;
     if (highlightAlpha > 0.001) {
         // SDF gradient + Default highlight intensity (angle=45°, falloff=1).
         // This part is identical to the AGSL DefaultHighlightShaderString.

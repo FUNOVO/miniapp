@@ -224,7 +224,14 @@ export function computeElementTransform(
       toggleXOffset += tg.fraction * el.isBottomTabIndicator.dragWidth
       toggleXOffset += tg.panelOffset
       // Scale from DampedDragAnimation (1 → 78/56 on press).
-      const indScaleX = tg.scaleX
+      let indScaleX = tg.scaleX
+      const { containerWidth, dockHeight } = el.isBottomTabIndicator
+      if (dockHeight && containerWidth && el.rect.w > 0) {
+        // Match the vertical expansion plus the outward travel of both
+        // Dock cap centers. Keep the tab center and velocity stretch intact.
+        const capTravel = 16 * DP * tg.pressProgress * (1 - dockHeight / containerWidth)
+        indScaleX = 1 + ((tg.scaleX - 1) * el.rect.h + capTravel) / el.rect.w
+      }
       const indScaleY = tg.scaleY
       // Velocity squash — divisor is 10 (not 50 like toggle knob).
       const vel = tg.velocity / 10

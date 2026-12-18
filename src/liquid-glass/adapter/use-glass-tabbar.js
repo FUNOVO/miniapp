@@ -24,7 +24,7 @@ const OUTER_SHADOW = {
   radius: 24,
   alpha: 0.1,
   offsetX: 0,
-  offsetY: 0,
+  offsetY: 4,
   color: [0, 0, 0],
 }
 
@@ -82,9 +82,9 @@ function buildTabBarElements(geom) {
     brightness: 0,
     contrast: 1,
     tintColor: [0, 0, 0, 0],
-    surfaceColor: [0.98, 0.98, 0.98, 0.4],
-    highlight: { ...HIGHLIGHT, alpha: 0.78, widthDp: 0.85, color: [...HIGHLIGHT.color] },
-    outerShadow: { radius: 13, alpha: 0.22, offsetX: 0, offsetY: 3, color: [0.12, 0.18, 0.16] },
+    surfaceColor: [250 / 255, 250 / 255, 250 / 255, 0.4],
+    highlight: { ...HIGHLIGHT, color: [...HIGHLIGHT.color] },
+    outerShadow: { ...OUTER_SHADOW, color: [...OUTER_SHADOW.color] },
     innerShadow: null,
     label: '',
     labelColor: [0, 0, 0, 1],
@@ -124,12 +124,13 @@ function buildTabBarElements(geom) {
     isBottomTabIndicator: {
       groupId: TABBAR_GROUP_ID,
       dragWidth: geom.tabW,
-      dimColor: [0, 0, 0, 0.1],
-      accentColor: [0, 0.533, 1],
+      dimColor: [0, 0, 0, 1],
+      accentColor: [0, 136 / 255, 1],
       containerRect: geom.containerRect,
       containerCenterX: geom.containerCenterX,
       containerCenterY: geom.containerCenterY,
       containerWidth: geom.containerWidth,
+      dockHeight: geom.container.h,
     },
   }
 
@@ -138,7 +139,7 @@ function buildTabBarElements(geom) {
 }
 
 // The container and indicator are one atomic Registry entry.
-export function useGlassStageTabBar(navEl, selectedIndex) {
+export function useGlassStageTabBar(navEl, selectedIndex, navigate) {
   const service = inject(GLASS_STAGE_SERVICE, null)
   const active = ref(false)
   const pending = ref(!!service?.available)
@@ -157,7 +158,86 @@ export function useGlassStageTabBar(navEl, selectedIndex) {
   let lastGeometry = ''
   let synced = null
 
+  let gesture = null
+  let suppressClick = false
+
+  function start(event) {
+    suppressClick = false
+    if (!active.value || gesture || !event.isPrimary || event.button !== 0 ||
+        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    const link = event.currentTarget
+    try {
+      link.setPointerCapture(event.pointerId)
+      gesture = { id: event.pointerId, x: event.clientX, link, dragging: false }
+      // Also allow a stationary hold to lift the upstream lens.
+      gesture.timer = setTimeout(() => begin(gesture.x), 180)
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  function begin(x) {
+    clearTimeout(gesture.timer)
+    try {
+      gesture.dragging = service.dragTab('start', x)
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  function move(event) {
+    if (gesture?.id !== event.pointerId) return
+    if (!gesture.dragging) {
+      if (Math.abs(event.clientX - gesture.x) < 4) return
+      begin(gesture.x)
+    }
+    if (!gesture?.dragging) return
+    try {
+      service.dragTab('move', event.clientX)
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  function finish(event, cancel = false) {
+    if (!gesture || (event && event.pointerId !== gesture.id)) return
+    const { id, dragging, link, timer } = gesture
+    clearTimeout(timer)
+    gesture = null
+    suppressClick = cancel
+    if (link.hasPointerCapture(id)) link.releasePointerCapture(id)
+    try {
+      if (!dragging) return
+      const target = service.dragTab('end')
+      if (target == null) return
+      suppressClick = true
+      if (cancel) service.selectTab(selectedIndex.value)
+      else if (target !== selectedIndex.value) {
+        navigate(target).finally(() => {
+          if (active.value && !gesture && selectedIndex.value !== target) {
+            service.selectTab(selectedIndex.value)
+          }
+        })
+      }
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  function cancelDrag() {
+    finish(null, true)
+  }
+
+  function filterClick(event) {
+    if (suppressClick && event.detail !== 0) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    suppressClick = false
+  }
+
   function release() {
+    cancelDrag()
     active.value = false
     pending.value = false
     shell?.style.removeProperty('--tabbar-clip')
@@ -230,9 +310,10 @@ export function useGlassStageTabBar(navEl, selectedIndex) {
     }
   }
 
-  watch(selectedIndex, sync, { flush: 'post' })
+  watch(selectedIndex, () => { cancelDrag(); sync() }, { flush: 'post' })
   watch(() => service?.available, ok => ok ? measure() : release(), { flush: 'post' })
   onMounted(() => {
+    window.addEventListener('blur', cancelDrag)
     shell = navEl.value.parentElement
     window.addEventListener('scroll', clipPage, { passive: true })
     if (typeof ResizeObserver !== 'undefined') {
@@ -247,6 +328,7 @@ export function useGlassStageTabBar(navEl, selectedIndex) {
     measure()
   })
   onBeforeUnmount(() => {
+    window.removeEventListener('blur', cancelDrag)
     window.removeEventListener('scroll', clipPage)
     observer?.disconnect()
     window.removeEventListener('resize', measure)
@@ -254,5 +336,5 @@ export function useGlassStageTabBar(navEl, selectedIndex) {
     window.visualViewport?.removeEventListener('scroll', measure)
     release()
   })
-  return { active, pending }
+  return { active, pending, start, move, finish, filterClick }
 }

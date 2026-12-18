@@ -78,7 +78,8 @@ export function renderGlassGlowAndOverlays(
   const glowP = isButton ? p : (isContainer ? togglePressProgress : 0)
   if (
     (isButton && el.isInteractive && st && p > 0.001) ||
-    (isContainer && togglePressProgress > 0.001)
+    // The Stage lens samples this layer again, including additive white glow.
+    (isContainer && !(renderer.transparentCanvas && !renderer.wallpaperTexture) && togglePressProgress > 0.001)
   ) {
     // a. Flat white overlay
     gl.useProgram(renderer.tintProgram)

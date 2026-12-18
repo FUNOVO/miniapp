@@ -1,10 +1,11 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import { useGlassStageTabBar } from '../liquid-glass/adapter/use-glass-tabbar.js'
 
 const route = useRoute()
+const router = useRouter()
 
 const tabs = [
   { name: 'home', to: '/', label: '首页', icon: 'home' },
@@ -18,7 +19,8 @@ const TAB_INDEX = { home: 0, book: 1, mine: 2 }
 const selectedIndex = computed(() => TAB_INDEX[route.name] ?? 0)
 
 const navEl = ref(null)
-const { active: glassEnabled, pending } = useGlassStageTabBar(navEl, selectedIndex)
+const { active: glassEnabled, pending, start, move, finish, filterClick } =
+  useGlassStageTabBar(navEl, selectedIndex, index => router.push(tabs[index].to))
 </script>
 
 <template>
@@ -29,6 +31,13 @@ const { active: glassEnabled, pending } = useGlassStageTabBar(navEl, selectedInd
       :key="tab.name"
       :to="tab.to"
       class="tab"
+      @pointerdown="start"
+      @pointermove="move"
+      @pointerup="finish($event)"
+      @pointercancel="finish($event, true)"
+      @lostpointercapture="finish($event, true)"
+      @click.capture="filterClick"
+      @dragstart.prevent
       :class="{ active: route.name === tab.name }"
     >
       <AppIcon :name="tab.icon" :size="22" />
@@ -92,6 +101,12 @@ const { active: glassEnabled, pending } = useGlassStageTabBar(navEl, selectedInd
   color: var(--muted);
   border-radius: 12px;
   transition: color 0.16s ease;
+}
+
+.tabbar--glass .tab {
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .tab.active {

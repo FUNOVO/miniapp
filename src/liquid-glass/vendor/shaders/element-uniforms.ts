@@ -73,7 +73,7 @@ uniform float uTrackCornerRadius; // canvas px (dpr-scaled)
 // opaque 标签内容 (icons/labels) becomes blue after tint — the glass part
 // is transparent. We pass up to 8 tab content rects; pixels inside any rect
 // (clipped to the 容器 capsule) are tinted accentColor.
-uniform float uIndicatorBackdrop;    // 0 or 1
+uniform float uIndicatorBackdrop;    // 0 off, 1 wallpaper, 2 scene snapshot
 uniform vec4  uContainerRect;        // (centerX, centerY, halfW, halfH) in canvas px (dpr-scaled)
 uniform float uContainerCornerRadius; // canvas px (dpr-scaled)
 uniform vec4  uIndicatorAccent;      // (r, g, b, a) — accentColor + unused
@@ -271,7 +271,7 @@ uniform float uSampleWallpaper;     // 0 or 1
 // means no scrim. Applied as SrcOver: backdrop.rgb = scrim.rgb*scrim.a + backdrop.rgb*(1-scrim.a).
 uniform vec4 uScrimColor;           // rgba 0..1; a=0 = no scrim
 // --- 内层背景板 rim highlight stroke mask (Canvas2D, same approach as outer rim) ---
-// When uIndicatorBackdrop=1, the inner backdrop plate's rim highlight is sampled
+// When uIndicatorBackdrop>0, the inner backdrop plate's rim highlight is sampled
 // from this pre-rasterized Canvas2D stroke mask instead of computed analytically.
 // The mask is drawn for the 内层背景板 capsule shape (uContainerRect dimensions)
 // with clip(stroke) + BlurMaskFilter, giving browser-native Skia AA.
